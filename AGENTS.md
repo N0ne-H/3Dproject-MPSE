@@ -56,3 +56,12 @@
 
 L0 全绿 > 主表（COLMAP/VGGT/VGGT-Ω）> 校准实验（L2#4）> 门控 BA 消融（含无条件 BA 的负结果）> 其余。
 砍单顺序照方案 §7.5，**先砍 hloc / Fast3R，最后砍消融变体 1**。
+## 分支与提交纪律（所有人、所有 agent 必须遵守）
+
+- 不许在 `main` 上直接改。开工先 `git switch -c feat/<你的名字>-<主题>`。
+- 提交前跑 `python -m track2.selftest`；pre-commit 钩子在失败时拒绝提交。
+- 一个提交只做一件事：message 第一行写"改了什么"，第二行写"为什么"。
+- 不许 `git push -f` 到 main；不许改别人负责的模块、`legacy/`、`third_party/`。
+- 不许把 `datasets/`、`weights/`、`runs/`、`views/` 加进仓库。
+- 大范围重构：先开分支 → 先跑 selftest → 先给人看 `git diff --stat`。
+- 报告里每个数字都必须能在 `results/*.jsonl` 找到对应行，且那行由 README 的一条命令产生。

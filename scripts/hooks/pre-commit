@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# 提交前自检：selftest 明确失败才拒绝；解释器/依赖缺失时放行并提示
+cd "$(git rev-parse --show-toplevel)" 2>/dev/null || exit 0
+PY="$HOME/miniconda3/envs/track2/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3)"
+"$PY" -c "import numpy, scipy, yaml" >/dev/null 2>&1 || { echo "[pre-commit] 依赖不全，跳过 selftest"; exit 0; }
+if ! "$PY" -m track2.selftest >/tmp/_selftest_hook.log 2>&1; then
+  echo "[pre-commit] selftest 失败，拒绝提交。详情见 /tmp/_selftest_hook.log"
+  exit 1
+fi
+exit 0
