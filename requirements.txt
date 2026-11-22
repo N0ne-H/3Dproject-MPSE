@@ -1,0 +1,14 @@
+# L0 评测依赖（必须）
+numpy>=1.26
+scipy>=1.11
+PyYAML>=6.0
+
+# 画图与表（L4）
+matplotlib>=3.8
+pandas>=2.1
+
+# 可选：点云 IO（DTU 几何指标读 .ply/.stl 时需要）
+# open3d>=0.18
+
+# 可选：与 evo 交叉校验 ATE（selftest 会自动跳过）
+# evo>=1.29

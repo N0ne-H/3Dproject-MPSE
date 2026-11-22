@@ -1,0 +1,48 @@
+# L2#4 不确定性校准：把门控从“拍脑袋阈值”变成“有依据设计”（方案 §4 #4）
+# 这是分数核心，也是 L3 门控规则的唯一依据。
+stage: l2_calibration
+seed: 0
+
+# 2026-11-16 变更（CHANGELOG_protocol v2.1）：
+#   dev 由 7scenes/chess + dtu/scan24 改为 tum_rgbd/freiburg2_desk —— 前两者的数据当前拿不到
+#   （7scenes 官方镜像 HTTP 400；DTU 完整集 Rectified/scan24.zip HTTP 404）。
+#   report 保持三条 TUM report 序列，dev 不进主表。
+data:
+  dev:        # 只在这里选阈值
+    - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg2_desk, align: se3, stride: 10}
+  report:     # 主表只能用这些
+    - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg1_xyz, align: se3, stride: 10}
+    - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg2_xyz, align: se3, stride: 10}
+    - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg3_long_office_household, align: se3, stride: 10}
+
+conditions:            # 三个几何条件量，逐帧对计算
+  overlap:
+    method: "pointmap_projection_depth_consistency"
+    params: {depth_tol_rel: 0.05, min_visible_px: 100}
+  parallax:
+    method: "baseline_over_mean_depth"
+  rel_rotation:
+    method: "vggt_predicted_rotation_angle"
+
+targets:               # 与条件量对照的“真值”误差
+  - per_pair_ate          # 该 pair 的相对平移误差
+  - per_pair_rot_deg      # 相对旋转误差（度）
+  - per_frame_ate         # 全局 ATE 的逐帧贡献
+
+confidence_head:
+  field: world_points_conf            # VGGT 原生 aleatoric 置信度
+  compare_against: [overlap, parallax, rel_rotation]
+  claim_to_test: "conf 对低重叠/低视差/大旋转的静默失败捕捉不足（GeoCond 结论）"
+
+analysis:
+  - stratified_scatter         # 条件量 vs 误差，散点 + 分箱中位数
+  - sparsification_curve       # 按置信度剔除 → 误差下降曲线
+  - ause                       # AUSE(OOD) 作为单一数字
+output:
+  file: results/l2_calibration.jsonl
+  figures: [fig_calib_scatter, fig_sparsification, fig_ause]
+
+gate_design_output:
+  # 本阶段的产物不是图，是这份阈值表；L3 直接读它
+  file: configs/gate_thresholds.yaml
+  fields: [w_overlap, w_parallax, w_rotation, tau_g, calibration_split]

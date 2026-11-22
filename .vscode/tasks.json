@@ -1,0 +1,56 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "watch: 盯所有任务",
+      "type": "shell",
+      "command": "bash scripts/watch.sh",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "status: 进程 + 产出 + 日志尾",
+      "type": "shell",
+      "command": "ps -eo etime,pcpu,cmd --sort=-pcpu | grep -E 'run_l1|run_l2|run_l3' | grep -v grep; echo; wc -l results/*.jsonl; echo; ls -1t runs/*.log | head -4 | xargs -r -I{} sh -c 'echo \"--- {} ---\"; tail -n 3 {}'",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "check: 数据完整性",
+      "type": "shell",
+      "command": "PYTHONPATH=. ${workspaceFolder}/../../miniconda3/envs/track2/bin/python -m track2.check_data",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "gpu: 真·验收（必须看到 sm_120 和两行 ok）",
+      "type": "shell",
+      "command": "python -c \"import torch;print(torch.__version__, torch.cuda.get_arch_list());a=torch.randn(4096,4096,device='cuda:0');(a@a).sum().item();print('fp32 ok');(a.bfloat16()@a.bfloat16()).sum().item();print('bf16 ok')\"",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "test: selftest（改评测代码后必跑）",
+      "type": "shell",
+      "command": "PYTHONPATH=. python -m track2.selftest",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "test: L3 合成自检",
+      "type": "shell",
+      "command": "PYTHONPATH=. python scripts/synth_check_l3.py",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "table: 从 results 重建 docs/tables.md",
+      "type": "shell",
+      "command": "PYTHONPATH=. python -m track2.make_tables --results results --out docs/tables.md",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ]
+}

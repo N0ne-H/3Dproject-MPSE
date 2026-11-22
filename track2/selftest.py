@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Self-test for track2.eval_pose / track2.eval_geo.
+
+Run before trusting any number:  python -m track2.selftest
+Exit code 0 == the metric code behaves as the protocol claims.
+"""
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+
+from track2 import eval_geo, eval_pose
+
+
+def rot(axis, deg):
+    a = np.deg2rad(deg)
+    c, s = np.cos(a), np.sin(a)
+    if axis == "x":
+        return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    if axis == "y":
+        return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def make_traj(n=40, radius=1.0, seed=0):
+    """A forward-moving, gently turning trajectory: c2w poses."""
+    rng = np.random.default_rng(seed)
+    poses = []
+    for i in range(n):
+        theta = 0.35 * i / n * np.pi
+        R = rot("y", np.rad2deg(theta)) @ rot("x", 5.0)
+        t = np.array([radius * np.sin(theta), 0.02 * i, radius * (1 - np.cos(theta))])
+        T = np.eye(4)
+        T[:3, :3] = R
+        T[:3, 3] = t + 0.001 * rng.standard_normal(3)
+        poses.append(T)
+    return np.stack(poses)
+
+
+def similarity(poses, s, R, t):
+    out = poses.copy()
+    out[:, :3, :3] = R @ poses[:, :3, :3]
+    out[:, :3, 3] = s * (poses[:, :3, 3] @ R.T) + t
+    return out
+
+
+def check(name, ok, detail=""):
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}{(' -- ' + detail) if detail else ''}")
+    return ok
+
+
+def main() -> int:
+    ok = True
+    gt = make_traj()
+
+    # 1) identical trajectories -> zero error, AUC == 1
+    m = eval_pose.evaluate(gt, gt, align="se3")
+    ok &= check("identical/se3 ATE==0", m["ate"] < 1e-9, f"ate={m['ate']:.3e}")
+    ok &= check("identical/se3 AUC30==1", abs(m["auc30"] - 1.0) < 1e-6, f"auc30={m['auc30']:.6f}")
+    ok &= check("identical RPE==0", m["rpe_t"] < 1e-9 and m["rpe_r"] < 1e-6)
+
+    # 2) sim3: a scaled + rotated + shifted copy must be recovered exactly
+    s_true, R_true, t_true = 2.5, rot("z", 37.0), np.array([3.0, -2.0, 5.0])
+    pred = similarity(gt, s_true, R_true, t_true)
+    m = eval_pose.evaluate(pred, gt, align="sim3")
+    # 注意：对齐是把 *pred* 映射回 gt 的尺度，所以估计到的 s 应为 1/s_true
+    ok &= check("sim3 recovers scale", abs(m["extra"]["align_scale"] - 1.0 / s_true) < 1e-6,
+                f"s={m['extra']['align_scale']:.6f} expected={1.0 / s_true:.6f}")
+    ok &= check("sim3 ATE==0", m["ate"] < 1e-8, f"ate={m['ate']:.3e}")
+    # ... and se3 on the same pair must fail loudly (scale mismatch, not silently "fine")
+    m_se3 = eval_pose.evaluate(pred, gt, align="se3")
+    ok &= check("se3 on monocular pair shows scale error", m_se3["ate"] > 0.1,
+                f"ate_se3={m_se3['ate']:.3f} vs ate_sim3={m['ate']:.2e}")
+
+    # 3) noise level is reproduced: N(0, 0.01) on centres -> ATE ~ 0.01*sqrt(3)
+    rng = np.random.default_rng(7)
+    noisy = gt.copy()
+    noisy[:, :3, 3] += 0.01 * rng.standard_normal((len(gt), 3))
+    m = eval_pose.evaluate(noisy, gt, align="none")
+    expected = 0.01 * np.sqrt(3)
+    ok &= check("noise -> ATE matches expectation", 0.5 * expected < m["ate"] < 1.6 * expected,
+                f"ate={m['ate']:.4f} expected~{expected:.4f}")
+
+    # 4) relative-pose error grows monotonically with perturbation
+    prev = -1.0
+    mono = True
+    for deg in (0.1, 1.0, 5.0, 15.0):
+        pert = gt.copy()
+        pert[:, :3, :3] = rot("x", deg) @ gt[:, :3, :3]
+        e = eval_pose.pair_errors(pert, gt)
+        mono &= e.mean() > prev
+        prev = e.mean()
+    ok &= check("pair error monotone in rotation noise", bool(mono), f"last mean={prev:.2f} deg")
+
+    # 4b) --pred-ids 子集：注册帧少于 GT 帧时（COLMAP 会丢帧）必须只比对应帧
+    ids = np.arange(5, 35, 3)
+    m_sub = eval_pose.evaluate(gt[ids], gt[ids], align="se3")
+    ok &= check("pred-ids subset evaluates to 0", m_sub["ate"] < 1e-12, f"ate={m_sub['ate']:.2e}")
+    # 反例：ids 错位一位必须被看出来（否则"丢帧后仍对齐"是假象）
+    m_off = eval_pose.evaluate(gt[ids + 1], gt[ids], align="se3")
+    ok &= check("off-by-one ids are detected", m_off["ate"] > 1e-3, f"ate={m_off['ate']:.4f}")
+
+    # 5) evo cross-check when available (optional)
+    try:
+        from evo.core import metrics as evo_metrics
+        from evo.core.trajectory import PosePath3D
+
+        gt_path = PosePath3D(poses_se3=[p for p in gt])
+        pr_path = PosePath3D(poses_se3=[p for p in pred])
+        ped = PosePath3D(poses_se3=[p for p in pred])
+        ped.align(gt_path, correct_scale=True, correct_only_scale=False)
+        ate_evo = evo_metrics.APE(evo_metrics.PoseRelation.translation_part)
+        ate_evo.process_data((gt_path, ped))
+        ours = eval_pose.evaluate(pred, gt, align="sim3")["ate"]
+        ok &= check("evo ATE agrees with ours", abs(ate_evo.get_statistic(evo_metrics.StatisticsType.rmse) - ours) < 1e-6,
+                    f"evo={ate_evo.get_statistic(evo_metrics.StatisticsType.rmse):.6f} ours={ours:.6f}")
+    except ImportError:
+        print("[SKIP] evo cross-check (evo not installed)")
+
+    # 6) geometry metrics on a synthetic shell: pred is gt shifted by 5 mm
+    rng = np.random.default_rng(3)
+    gt_pts = rng.uniform(-1, 1, (60000, 3))
+    pred_pts = gt_pts + np.array([0.005, 0.0, 0.0])
+    g = eval_geo.geometry_metrics(pred_pts, gt_pts, taus=(0.02, 0.002))
+    ok &= check("shifted cloud accuracy ~5mm", abs(g["cd_acc"] - 0.005) < 1e-3,
+                f"acc={g['cd_acc']:.5f}")
+    ok &= check("fscore@2cm == 1.0", abs(g["fscore@0.02"] - 1.0) < 1e-9, f"{g['fscore@0.02']:.6f}")
+    # 均匀点云里偶发近邻 (<2mm) 会带来千分级的假阳性，所以只要求接近 0
+    ok &= check("fscore@2mm ~= 0", g["fscore@0.002"] < 1e-2, f"{g['fscore@0.002']:.6f}")
+
+    print("\nSELFTEST", "OK" if ok else "FAILED")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,23 @@
+# L2#1 视角数扫描：找崩溃点与拐点（方案 §4 #1）
+# 产出：results/l2_viewcount.jsonl -> 精度/时间/显存 vs 帧数三张曲线
+stage: l2_viewcount
+seed: 0
+
+scene_pool:
+  - {dataset: 7scenes,  scene: fire,        align: se3}
+  - {dataset: 7scenes,  scene: office,      align: se3}
+  - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg3_long_office_household, align: se3}
+
+frame_counts: [3, 5, 10, 20, 50, 100]
+sampling: "contiguous_prefix"     # 前 n 帧连拍（有重叠）。若改成 uniform_stride：长序列等间隔取帧会直接无重叠，
+                                   # 所有方法一起崩，那条曲线只说明"采样太大"，不说明方法能力。两种都要跑就各存一份 jsonl。
+methods: [colmap, vggt, vggt_omega, dust3r]
+repeat: 1                          # 单卡顺序执行；不要用不同重复次数掩盖随机性
+
+record_extra:
+  - n_frames
+  - runtime_s
+  - peak_vram_gb
+  - n_failed_pairs               # 崩溃检测：<3 帧可解 / 注册失败帧数
+
+note: "n<3 不可能有解；n=3 时 AUC 只有 3 个 pair，必须标注 pair 数，否则曲线不可比"

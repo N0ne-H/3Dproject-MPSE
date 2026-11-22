@@ -1,0 +1,15 @@
+# ---- 大件：永不进仓库 ----
+data/
+datasets/
+cache/
+.cache/
+weights/
+runs/
+views/
+third_party/
+__pycache__/
+*.pyc
+*.log
+# ---- 可重建的推理中间产物 ----
+predictions/**/*.raw.npz
+predictions/**/*.ids.npy

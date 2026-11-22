@@ -1,0 +1,48 @@
+# L1 主矩阵：一个方法 = 报告里的一句话（见方案 §3.1）
+# 运行：远端 `python -m track2.run_l1 --config configs/l1_main.yaml`
+stage: l1
+seed: 0
+
+defaults:
+  image_short_side: 518
+  max_frames: 100               # 协议 global.max_frames_default；超长序列只取前 100 帧，记入 meta
+  save_pointcloud: true          # DTU 几何指标需要
+  save_conf: true                # L2#4 校准需要 world_points_conf
+  save_depth: true               # L3 BA 需要 depth + 深度一致性
+
+datasets:
+  7scenes:
+    scenes: [chess, fire, heads, office, pumpkin, redkitchen, stairs]
+    stride: 5
+    align: se3
+  7scenes_dev:
+    scenes: [chess]              # 只用于门控阈值调参；主表不出现
+    stride: 5
+    align: se3
+  tum_rgbd:
+    scenes: [rgbd_dataset_freiburg1_xyz, rgbd_dataset_freiburg3_long_office_household]
+    stride: 10
+    align: se3
+  dtu:
+    scenes: [scan24, scan37, scan40, scan55, scan63]
+    align: se3
+    geometry_only: true
+  kitti_odom:
+    sequences: ["07", "09"]
+    stride: 1
+    align: sim3
+
+methods:
+  colmap:      { backend: colmap,  bin: colmap,  note: "增量式，CPU，慢；记录每一步是否崩" }
+  glomap:      { backend: glomap,  bin: glomap,  note: "全局 SfM，用来排除“挑了个慢方法当靶子”" }
+  vggt:        { backend: vggt,    ckpt: "facebook/VGGT-1B",        hf: true }
+  vggt_omega:  { backend: vggt_omega, ckpt: "facebook/VGGT-Omega",  hf: true,
+                 note: "官方 2026-09-18 的 reproduce ckpt 为准" }
+  dust3r:      { backend: dust3r,  ckpt: "naver/DUSt3R_ViTLarge_BaseDecoder_512_dpt", hf: true }
+  spann3r:     { backend: spann3r, ckpt: "HenJ03/Spann3R", hf: true }
+  cut3r:       { backend: cut3r,   ckpt: "wzx/CRoC", hf: true }
+
+runtime:
+  record: [runtime_s, peak_vram_gb, n_frames]
+  tmux_prefix: l1
+  log_dir: runs/l1

@@ -1,0 +1,42 @@
+# L3 门控 BA 精化 + 6 行消融（方案 §5.3）
+# 变体 1 的负结果（无条件 BA 会崩）是必做项，不许砍。
+stage: l3_ablation
+seed: 0
+
+inputs:
+  poses: predictions/{base_method}/{dataset}/{scene}.npy
+  depth: predictions/{base_method}/{dataset}/{scene}_depth.npy
+  conf:  predictions/{base_method}/{dataset}/{scene}_conf.npy
+  intrinsics: data/{dataset}/{scene}/meta.json
+
+base_method: vggt_omega
+
+gate:
+  params_from: configs/gate_thresholds.yaml     # 只能来自 L2#4 的 dev 结论
+  formula: "g(i,j) = sigmoid(w_o*z(overlap) + w_p*z(parallax) + w_r*z(-rel_rot))"
+  clip: [0.0, 1.0]
+
+optimizer:
+  residual: ["reprojection", "depth_consistency"]
+  weight: "g(i,j) * conf"
+  params: "per_frame_se3_delta"        # 变体 5 额外开 per-frame scale s_i
+  gauge: "fix_frame_0"
+  solver: {lib: scipy.optimize.least_squares, method: trf, loss: cauchy, max_nfev: 200}
+
+variants:
+  - {id: 0, name: vggt_ba_none,           desc: "无精化（基线）"}
+  - {id: 1, name: vggt_ba_uncond,         desc: "无条件 BA —— 复现 GeoCond 的 collapse", must_run: true}
+  - {id: 2, name: vggt_ba_gated,          desc: "+ 门控"}
+  - {id: 3, name: vggt_ba_gated_conf,     desc: "+ confidence 加权（预期不够）"}
+  - {id: 4, name: vggt_ba_gated_cauchy,   desc: "+ 鲁棒核"}
+  - {id: 5, name: vggt_ba_gated_scale,    desc: "+ 每帧尺度 s_i"}
+  - {id: 6, name: vggt_ba_gated_init_b,   desc: "初值 A（绝对）vs B（current-centric 组合）"}
+
+evaluation:
+  splits: {dev: [7scenes/chess, dtu/scan24], test: [7scenes/fire, 7scenes/heads, tum_rgbd/freiburg1]}
+  metrics: [ate, rpe_t, rpe_r, auc5, auc15, auc30]
+  collapse_check: "ATE(test) > 5x ATE(variant 0) => 判定 collapse，必须如实报告"
+
+output:
+  file: results/l3_ablation.jsonl
+  figure: fig_gate_before_after   # 每帧对 |err_before| vs |err_after| 散点，对角线 = 无改善

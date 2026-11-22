@@ -1,0 +1,23 @@
+# L2#2 帧序敏感性：方法脆弱性证据 + 长序列 chunk 边界依据（方案 §4 #2）
+stage: l2_frameorder
+seed: 0
+
+# 2026-11-16 调整：7scenes 官方镜像已死、数据未就绪，场景临时改为 TUM fr1_xyz（80 帧，stride 10）。
+# 方法收敛为已实现的 vggt（vggt_omega 权重 gated 403 / cut3r 未接）。
+# 这两处都不改变「打乱 - 映射回原 id - 比 ATE」的度量定义，只改被测对象；dev/report 划分不受影响。
+scene: {dataset: tum_rgbd, scene: rgbd_dataset_freiburg1_xyz, align: se3, stride: 10, n_frames: 80}
+methods: [vggt]
+permutations:
+  count: 10
+  kind: "random"                   # 除原始顺序外的 10 次随机打乱
+  seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+evaluation:
+  # 打乱后必须按“打乱后的帧序”建轨迹，再映射回原帧 id 才能算 ATE
+  map_back_to_original_ids: true
+  also_report: [ate, rpe_t, rpe_r, auc30]
+output:
+  # 报告要的是 ATE 均值 ± 标准差，不是单次数字
+  aggregate: "mean ± std over permutations"
+file: results/l2_frameorder.jsonl
+
+note: "若 std 很大，说明该方法对输入顺序敏感 —— 这本身就是 L3 必须先门控/分块的依据"

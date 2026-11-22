@@ -1,0 +1,120 @@
+# L0 固定评测协议（eval_protocol）v2
+# 任何数字的合法性都由这份文件定义。改这里 = 之前所有数字作废。
+# 协议是唯一权威：任何 stride / align / scene 列表的改动必须先改这里，再全量重跑，
+# 并在 docs/CHANGELOG_protocol.md 里补一条带证据的记录。
+
+version: 2.1
+frozen_at: "2026-11-16"
+supersedes: 2
+owner: track2-team
+
+global:
+  seed: 0
+  image_short_side: 518        # VGGT 系默认输入边长；必须对所有前馈方法一致
+  interpolation: bilinear
+  frame_order: "sorted_by_timestamp"   # 禁止随机重排后再按原顺序评测（L2#2 例外，走 map-back）
+  max_frames_default: 100
+
+# ------------------------------------------------------------------ 尺度口径（v1 -> v2 的核心变更）
+scale_policy:
+  primary: sim3                # 位姿主口径：Sim(3) Umeyama（带尺度）
+  diagnostic: se3              # 次口径：SE(3) Umeyama，只作"度量尺度可信度"诊断
+  rationale: >
+    单目 SfM / 前馈单目重建的全局尺度是自由 gauge，不是可学习量。同一份正确的 COLMAP 重建
+    在 TUM fr1_xyz 上 ATE(se3)=3.5648 m、ATE(sim3)=0.0191 m，仅换对齐方式差 186 倍，
+    而 AUC 完全不变。用 se3 当主口径会惩罚正确重建，且惩罚幅度随场景尺度漂移，跨方法不可比。
+  invariant_metrics: [auc5, auc15, auc30]   # 尺度不变，两种对齐下数值相同（已实测）
+  mandatory_quantity: delta_scale           # Δ_scale = ATE_se3 / ATE_sim3，报告正文必写
+
+# 每个数据集：对齐口径 + 固定 scene + stride
+datasets:
+
+  7scenes:
+    align: se3                 # GT 尺度已知
+    pose_align: sim3
+    split: test
+    scenes: [chess, fire, heads, office, pumpkin, redkitchen, stairs]
+    stride: 5
+    dev_scenes: [chess]
+    report_scenes: [fire, heads, office, pumpkin, redkitchen, stairs]
+    status: blocked            # 官方镜像已死（download.microsoft.com → HTTP 400 File does not exists in Dms）
+    notes: "VGGT 训练可能见过；主投 AUC 表；不用于泛化论证。数据未到手，dev 职责暂由 tum_rgbd/freiburg2_desk 承担"
+
+  tum_rgbd:
+    align: se3
+    pose_align: sim3
+    scenes: [rgbd_dataset_freiburg1_xyz, rgbd_dataset_freiburg2_xyz, rgbd_dataset_freiburg3_long_office_household, rgbd_dataset_freiburg2_desk]
+    stride: 10
+    assoc: "official assoc.txt (timestamp aligned)"
+    dev_scenes: [rgbd_dataset_freiburg2_desk]     # 2026-11-16 起，见 CHANGELOG v2.1
+    report_scenes: [rgbd_dataset_freiburg1_xyz, rgbd_dataset_freiburg2_xyz, rgbd_dataset_freiburg3_long_office_household]
+    notes: "快速运动/模糊 sanity；stride>=10 时 RPE 偏乐观，报告中必须注明。desk 只做 dev，禁止进主表"
+
+  dtu:
+    align: se3
+    pose_align: sim3
+    calibration: cal18
+    scenes: [scan24, scan37, scan40, scan55, scan63, scan69, scan83, scan97, scan105, scan106, scan110, scan114]
+    dev_scenes: [scan24]
+    report_scenes: [scan37, scan40, scan55, scan63, scan69, scan83, scan97, scan105, scan106, scan110, scan114]
+    voxel_mm: 0.2
+    status: blocked            # SampleSet.zip 只含 Rectified/scan1 与 scan6；完整集 Rectified/scan24.zip 返回 404
+    notes: >-
+      物体级；几何指标 (accuracy/completeness) 为主。SampleSet 缺 GT 点云（Points 下只有示例物体
+      camp/furu/stl/tola），故几何协议整体推迟；DTU 暂不作为 dev 来源
+
+  kitti_odom:
+    align: sim3                # 单目 -> 带 scale
+    pose_align: sim3
+    sequences: ["07", "09"]
+    stride: 1
+    dev_scenes: []
+    report_scenes: ["07", "09"]
+    notes: "户外大场景；动态车辆多；只报 ATE/RPE，AUC 需注明统计对象"
+
+  sintel:
+    align: sim3
+    pose_align: sim3
+    scenes: [alley_2, ambush_4, bamboo_2, market_5, temple_3]
+    stride: 1
+    notes: "动态场景；VGGT-Ω 强项验证；GT motion mask 分层评价；暂未接入"
+
+  oxford_spires:
+    align: se3
+    pose_align: sim3
+    sequences: ["Christ Church 02", "Bodleian Library 01"]
+    stride: 5
+    notes: "纯 OOD，1-2 个序列足够；唯一干净的泛化论证；暂未接入"
+
+# dev/test 分离条款（写进报告的方法段落）
+leakage_rule: >
+  门控参数（重叠度/视差/旋转的阈值与权重）仅在 dev_scenes 上选择，
+  报告中所有数字来自 report_scenes；报告必须原样写出这句话。
+
+# 结果字段固定（results/*.jsonl），缺字段的 run 视为无效
+result_schema:
+  - method
+  - dataset
+  - scene
+  - n_frames
+  - seed
+  - align
+  - ate
+  - rpe_t
+  - rpe_r
+  - auc5
+  - auc15
+  - auc30
+  - cd_acc
+  - cd_comp
+  - cd_overall
+  - runtime_s
+  - peak_vram_gb
+
+# 表格口径（make_tables v2.1）：L1 主表只收基线方法；
+# L2#1/#2/#4 与 L3 各占一张表；*_calib 的 ate 字段存的是 median 混合误差（度），
+# 语义与轨迹 ATE 不同，禁止混入位姿主表。
+table_policy:
+  l1_methods: [colmap, glomap, vggsfm, vggt, vggt_omega, dust3r, spann3r, cut3r, fast3r, hloc_roma]
+  dedupe_key: [method, dataset, scene, n_frames, align]
+  never_mix: [align, calibration_ate_vs_pose_ate]
