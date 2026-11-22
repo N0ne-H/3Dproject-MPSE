@@ -13,3 +13,8 @@ __pycache__/
 # ---- 可重建的推理中间产物 ----
 predictions/**/*.raw.npz
 predictions/**/*.ids.npy
+.venv/
+*.db
+*.tar.gz
+*.ply
+*.bin
