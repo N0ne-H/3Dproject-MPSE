@@ -1,0 +1,27 @@
+# 门控权重表（模板 —— 不要把本文件改名为 gate_thresholds.yaml 手填数字）
+#
+# 正式文件必须由 L2 校准在 **dev 场景**上拟合产出：
+#   python -m track2.run_l2 --exp calibration --config configs/l2_calibration.yaml
+# dev 场景 = tum_rgbd/rgbd_dataset_freiburg2_desk（configs/l2_calibration.yaml 里写死）
+#
+# 背景：track2/run_l3.py 的 load_gate() 在文件缺失时返回 {"enabled": False}，
+# 于是 gate_values() 恒返回 1.0 —— 也就是说：
+#   缺这个文件 ⇒ variant 2~6（gated / gated_conf / gated_cauchy / gated_scale / init_b）
+#                 全部退化成 variant 1（无条件 BA）。
+# 所以做 Arm 6 之前，必须先把这一步跑出来，否则"门控"根本没生效。
+#
+# 需要的字段（fit_gate 的产物）：
+
+enabled: true                    # 由 load_gate 自动判定，取决于下面六个字段是否齐全
+w_overlap: 0.0                   # 三个权重（logistic 回归系数，方向由数据定，不要手调符号）
+w_parallax: 0.0
+w_rotation: 0.0
+mu_overlap: 0.0                  # 标准化用的均值
+mu_parallax: 0.0
+mu_rotation: 0.0
+sd_overlap: 1.0                  # 标准化用的标准差
+sd_parallax: 1.0
+sd_rotation: 1.0
+tau_g: 0.5                       # 硬门控阈值：g >= tau_g 才准入
+bias: 0.0
+calibration_split: {"dataset": "tum_rgbd", "scene": "rgbd_dataset_freiburg2_desk", "is_dev": true}
