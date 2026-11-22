@@ -56,12 +56,16 @@
 
 L0 全绿 > 主表（COLMAP/VGGT/VGGT-Ω）> 校准实验（L2#4）> 门控 BA 消融（含无条件 BA 的负结果）> 其余。
 砍单顺序照方案 §7.5，**先砍 hloc / Fast3R，最后砍消融变体 1**。
-## 分支与提交纪律（所有人、所有 agent 必须遵守）
 
-- 不许在 `main` 上直接改。开工先 `git switch -c feat/<你的名字>-<主题>`。
-- 提交前跑 `python -m track2.selftest`；pre-commit 钩子在失败时拒绝提交。
-- 一个提交只做一件事：message 第一行写"改了什么"，第二行写"为什么"。
-- 不许 `git push -f` 到 main；不许改别人负责的模块、`legacy/`、`third_party/`。
-- 不许把 `datasets/`、`weights/`、`runs/`、`views/` 加进仓库。
-- 大范围重构：先开分支 → 先跑 selftest → 先给人看 `git diff --stat`。
-- 报告里每个数字都必须能在 `results/*.jsonl` 找到对应行，且那行由 README 的一条命令产生。
+## 协作纪律（极简版：谁都能改，但按这个来）
+
+- **不建分支，直接在 `main` 上改、直接 push。** 没有 merge 这一步。
+- 开工第一件事：`git pull --rebase`
+- 开工第一件事之二：`source scripts/me.sh <你的名字>`（设定提交身份，让 git history 记在你名下）
+- 提交小而频：改完一小步就 `git add -A && git commit -m "..."`；不要攒半天一次大提交
+- push 被拒（`non-fast-forward`）：`git pull --rebase` 再 `git push`，不要 `push -f`
+- **改之前先 `git status -s`**：同一个目录三个人共用，别人的未提交改动会显示在你这里
+- `results/*.jsonl` 只能由评测脚本写，不许手改
+- `datasets/raw/` 只读；南头新照片放 `datasets/raw/nantou/_inbox/`
+- 提交前跑 `python -m track2.selftest`（pre-commit 钩子会自动拦失败的提交）
+- 不许 `git push -f`；不许 `git checkout -- .`（会连别人的未提交改动一起清掉）
