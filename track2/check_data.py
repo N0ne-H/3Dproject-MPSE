@@ -14,12 +14,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
+
+
+def _find_scenes(root):
+    """返回所有含 gt_poses.npy 的目录。
+
+    必须用 os.walk(followlinks=True)：pathlib 的 rglob 不会跟进符号链接目录，
+    而迁移后 data/_raw 与 data/<dataset> 都是 symlink，rglob 会扫不到任何场景。
+    """
+    out = set()
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=True):
+        if "gt_poses.npy" in filenames:
+            out.add(Path(dirpath))
+    return out
 
 
 def check_scene(scene_dir: Path, protocol: dict | None) -> tuple[list[str], dict]:
@@ -101,7 +116,7 @@ def main(argv=None) -> int:
         except ImportError:
             print("[warn] PyYAML missing -> protocol cross-check skipped")
 
-    scenes = sorted({p.parent for p in args.root.rglob("gt_poses.npy")})
+    scenes = sorted(_find_scenes(args.root))
     if not scenes:
         print(f"[warn] no gt_poses.npy under {args.root} — data stage not started yet")
         return 0 if not args.strict else 1
