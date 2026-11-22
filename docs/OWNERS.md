@@ -38,3 +38,15 @@
 ## 四、我的私有区
 
 `docs/lead/` —— 组长的待办与设计笔记，别人不需要看，也不会被引用进报告。
+
+## 五、目录归属（谁用哪个 work/）
+
+| 工作区 | 使用者 | 说明 |
+|---|---|---|
+| `work/A/track2` | **组长** | 组长的开发区：`run_l2.py` / `run_l3.py` / `make_tables.py` / `configs/` |
+| `work/B/track2` | 队友 1（前馈与成本） | `run_l1.py` / `export_view.py` / `compare_clouds.py` |
+| `work/C/track2` | 队友 2（数据与几何） | `prepare.py` / `check_data.py` / `eval_geo.py` |
+| `track2/` | 组长 | **集成区**：只做 fetch / merge / push，不写代码 |
+
+每个 clone 里都要设自己的 git 身份（`git config --local user.name`），
+这决定报告贡献声明和 git 历史里的作者，直接影响个人分 κ。
