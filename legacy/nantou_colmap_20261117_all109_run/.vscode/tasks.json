@@ -1,0 +1,18 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "AI206: verify remote project",
+      "type": "shell",
+      "command": "python",
+      "args": [
+        "-c",
+        "import socket,sys; from pathlib import Path; print('HOST:',socket.gethostname()); print('PROJECT:',Path.cwd()); print('PYTHON:',sys.executable); print('POINT_COUNTS:',[sum(1 for s in (Path('ruins_expanded')/str(i)/'points3D.txt').read_text().splitlines() if s.strip() and not s.startswith('#')) for i in (0,1)])"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

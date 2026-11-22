@@ -1,0 +1,28 @@
+{
+  "purpose": "diagnostic retry with smaller initialization triangulation angle; two-image models retained",
+  "init_min_tri_angle_degrees": 4,
+  "min_model_size": 2,
+  "groups": {
+    "gate": {
+      "models": [],
+      "seconds": 0.2215991339762695
+    },
+    "ruins": {
+      "models": [
+        {
+          "id": 0,
+          "registered_images": 3,
+          "names": [
+            "IMG20261112134938.jpg",
+            "IMG20261112134942.jpg",
+            "IMG20261112134951.jpg"
+          ],
+          "points3D": 273,
+          "mean_reprojection_error_pixels": 0.6361794617812363,
+          "mean_track_length": 2.641025641025641
+        }
+      ],
+      "seconds": 0.6684655810240656
+    }
+  }
+}

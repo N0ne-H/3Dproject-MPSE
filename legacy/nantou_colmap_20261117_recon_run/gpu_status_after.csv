@@ -1,0 +1,5 @@
+index, name, memory.total [MiB], memory.used [MiB], utilization.gpu [%]
+0, NVIDIA RTX PRO 5000 72GB Blackwell, 73415 MiB, 72001 MiB, 100 %
+1, NVIDIA RTX PRO 5000 72GB Blackwell, 73415 MiB, 25049 MiB, 96 %
+2, NVIDIA RTX PRO 5000 72GB Blackwell, 73415 MiB, 53364 MiB, 74 %
+3, NVIDIA RTX PRO 5000 72GB Blackwell, 73415 MiB, 20028 MiB, 84 %

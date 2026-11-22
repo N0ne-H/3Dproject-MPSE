@@ -1,0 +1,392 @@
+{
+  "pycolmap": "3.13.0",
+  "device": "CPU",
+  "threads": 4,
+  "max_image_size": 1600,
+  "input_sha256": "937f294d2dfb48ac9967956db52597c329c71d4e8c42c81b13bd1f1416ced41c",
+  "groups": {
+    "gate": [
+      "IMG20261112134742.jpg",
+      "IMG20261112135025.jpg",
+      "IMG20261112135039.jpg",
+      "IMG_0313.JPG"
+    ],
+    "ruins": [
+      "IMG20261112134755.jpg",
+      "IMG20261112134758.jpg",
+      "IMG20261112134810.jpg",
+      "IMG20261112134830.jpg",
+      "IMG20261112134938.jpg",
+      "IMG20261112134942.jpg",
+      "IMG20261112134951.jpg"
+    ]
+  },
+  "models": {
+    "gate": [],
+    "ruins": [
+      {
+        "id": 0,
+        "registered_images": 3,
+        "names": [
+          "IMG20261112134938.jpg",
+          "IMG20261112134942.jpg",
+          "IMG20261112134951.jpg"
+        ],
+        "points3D": 273,
+        "mean_reprojection_error_pixels": 0.8805197133968338,
+        "mean_track_length": 2.978021978021978
+      }
+    ]
+  },
+  "timing_seconds": {
+    "extraction": 9.648995941970497,
+    "matching": 3.747018668043893,
+    "mapping_gate": 0.18887503299629316,
+    "mapping_ruins": 0.5210664669866674
+  },
+  "keypoints": {
+    "IMG20261112134742.jpg": 11618,
+    "IMG20261112134758.jpg": 12455,
+    "IMG20261112134755.jpg": 13149,
+    "IMG20261112134810.jpg": 11814,
+    "IMG20261112134830.jpg": 12832,
+    "IMG20261112134942.jpg": 13338,
+    "IMG20261112134951.jpg": 12234,
+    "IMG20261112134938.jpg": 14106,
+    "IMG20261112135025.jpg": 13329,
+    "IMG_0313.JPG": 12594,
+    "IMG20261112135039.jpg": 9944
+  },
+  "verified_pairs": [
+    {
+      "image1": "IMG20261112134942.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 2636,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112134755.jpg",
+      "inliers": 1442,
+      "config": 2
+    },
+    {
+      "image1": "IMG_0313.JPG",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 1191,
+      "config": 3
+    },
+    {
+      "image1": "IMG20261112134942.jpg",
+      "image2": "IMG20261112134951.jpg",
+      "inliers": 579,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 155,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134951.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 148,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112134810.jpg",
+      "inliers": 116,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112134810.jpg",
+      "inliers": 51,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG20261112134830.jpg",
+      "inliers": 46,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112135025.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 41,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112135025.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 29,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134758.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134755.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134810.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134830.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134942.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134951.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112134830.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112134942.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112134951.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134758.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112134830.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112134942.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112134951.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134755.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG20261112134942.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG20261112134951.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134810.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134830.jpg",
+      "image2": "IMG20261112134942.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134830.jpg",
+      "image2": "IMG20261112134951.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134830.jpg",
+      "image2": "IMG20261112134938.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134830.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134830.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134830.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134942.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134942.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134942.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134951.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134951.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134951.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134938.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134938.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134938.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    }
+  ]
+}

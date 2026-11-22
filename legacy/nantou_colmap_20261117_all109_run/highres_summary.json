@@ -1,0 +1,18 @@
+{
+  "input": "4 original gate photos; no resized screening files",
+  "max_image_size": 2400,
+  "camera_mode": "PER_IMAGE",
+  "affine_shape": true,
+  "domain_size_pooling": true,
+  "matching": "guided CPU",
+  "timings": {
+    "extraction": 14.670075842994265,
+    "matching": 4.826610026997514,
+    "mapping_normal": 0.19394477998139337,
+    "mapping_relaxed": 0.21420443704118952
+  },
+  "models": {
+    "normal": [],
+    "relaxed": []
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "count": 109,
+  "device": "CPU",
+  "threads": 2,
+  "image_max_side": 1600,
+  "sift_max_features": 4096,
+  "camera_mode": "PER_IMAGE",
+  "timings": {
+    "extraction": 83.04107876098715,
+    "matching": 196.42130675399676,
+    "mapping_gate_expanded": 0.0861394900130108,
+    "mapping_ruins_expanded": 0.23296885698800907
+  },
+  "models": {
+    "gate_expanded": [],
+    "ruins_expanded": [
+      {
+        "id": 0,
+        "registered_images": 3,
+        "names": [
+          "IMG20261112134938.jpg",
+          "IMG20261112134942.jpg",
+          "IMG20261112134951.jpg"
+        ],
+        "points3D": 123,
+        "mean_reprojection_error_pixels": 0.4333531819822917,
+        "mean_track_length": 2.991869918699187
+      },
+      {
+        "id": 1,
+        "registered_images": 3,
+        "names": [
+          "IMG20261112134810.jpg",
+          "IMG20261112134822.jpg",
+          "IMG20261112134830.jpg"
+        ],
+        "points3D": 56,
+        "mean_reprojection_error_pixels": 0.5320203670002569,
+        "mean_track_length": 2.8392857142857144
+      }
+    ]
+  },
+  "gate_new_connections": [],
+  "gate_internal_pairs": [
+    {
+      "image1": "IMG20261112135039.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 838,
+      "config": 3
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112135025.jpg",
+      "inliers": 88,
+      "config": 2
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112134742.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112135025.jpg",
+      "image2": "IMG20261112135039.jpg",
+      "inliers": 0,
+      "config": 0
+    },
+    {
+      "image1": "IMG20261112135025.jpg",
+      "image2": "IMG_0313.JPG",
+      "inliers": 0,
+      "config": 0
+    }
+  ],
+  "front_component_min30": [
+    "IMG20261112134742.jpg",
+    "IMG20261112135025.jpg"
+  ],
+  "front_component_min50": [
+    "IMG20261112134742.jpg",
+    "IMG20261112135025.jpg"
+  ],
+  "all_nonzero_pair_count": 220,
+  "gate_mapping_inputs": [
+    "IMG20261112134742.jpg",
+    "IMG20261112135025.jpg",
+    "IMG20261112135039.jpg",
+    "IMG_0313.JPG"
+  ]
+}
