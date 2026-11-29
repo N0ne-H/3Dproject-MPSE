@@ -34,10 +34,10 @@ datasets:
     pose_align: sim3
     split: test
     scenes: [chess, fire, heads, office, pumpkin, redkitchen, stairs]
-    stride: 5
+    stride: null          # 自适应：stride = round(N_total / 100)，每场景 100 帧（v2.2）
     dev_scenes: [chess]
     report_scenes: [fire, heads, office, pumpkin, redkitchen, stairs]
-    status: blocked            # 官方镜像已死（download.microsoft.com → HTTP 400 File does not exists in Dms）
+    status: available          # 2026-11-29 经 hf-mirror 取得并 prepare（原官方镜像已死）（download.microsoft.com → HTTP 400 File does not exists in Dms）
     notes: "VGGT 训练可能见过；主投 AUC 表；不用于泛化论证。数据未到手，dev 职责暂由 tum_rgbd/freiburg2_desk 承担"
 
   tum_rgbd:

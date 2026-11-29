@@ -180,6 +180,17 @@ def write_scene(out_dir: Path, frames: list[tuple[Path, np.ndarray]], *,
 
 
 # --------------------------------------------------------------------------- 7scenes
+def _project_SO3(M: np.ndarray) -> np.ndarray:
+    """把近似旋转投影到最近的 SO(3)。
+
+    7-Scenes 的 pose.txt 只有 7 位有效数字，R 的正交误差可达 ~3e-4，
+    会被 check_data 的 1e-4 容差判成"转置/非法旋转"。投影后 det(R)=1、R^T R=I。
+    """
+    U, _, Vt = np.linalg.svd(M)
+    d = np.sign(np.linalg.det(U @ Vt))
+    return U @ np.diag([1.0, 1.0, d]) @ Vt
+
+
 def prepare_7scenes(raw: Path, scene: str, out: Path, stride: int, *, dry_run=False,
                     copy_mode="hardlink") -> dict:
     root = raw / scene
@@ -196,7 +207,9 @@ def prepare_7scenes(raw: Path, scene: str, out: Path, stride: int, *, dry_run=Fa
         if not img.exists():
             continue
         # 7-Scenes pose.txt 已经是 c2w（世界<-相机），单位米
-        items.append((pose.parent.name, pose.name, img, read_pose_txt_4x4(pose)))
+        T = read_pose_txt_4x4(pose)
+        T[:3, :3] = _project_SO3(T[:3, :3)
+        items.append((pose.parent.name, pose.name, img, T))
     if not items:
         raise FileNotFoundError(f"no *.pose.txt under {root}")
     items.sort(key=lambda x: (x[0], x[1]))

@@ -5,6 +5,30 @@
 
 ---
 
+## v2.2 — 2026-11-29（7scenes 解封；stride 改为自适应）
+
+### 改了什么
+
+| 项 | v2.1 | v2.2 |
+|---|---|---|
+| `7scenes.status` | `blocked`（官方镜像 HTTP 400） | **`available`** |
+| `7scenes.stride` | `5`（每场景 500–1400 帧） | **`null` → 自适应 `round(N/100)`，每场景 100 帧** |
+| 已 prepare 场景 | 无 | `chess`(dev) / `fire` / `office` / `stairs`(report) |
+| 数据来源 | — | hf-mirror `kronecker0122/7-scenes`（OpenDataLab 打包版），21 G，总字节 20688421300 已校验 |
+
+### 为什么改
+
+1. 官方 `download.microsoft.com` 返回 `400 File does not exists in Dms`，镜像已死；hf-mirror 上有完整镜像且可下。
+2. `stride: 5` 会让单场景达 500–1400 帧，与协议 `global.max_frames_default: 100` 冲突；改为按场景自适应，保证每场景恰 100 帧、六臂输入一致。
+3. release 后 `run_l2/run_l1` 可直接以 `7scenes` 为 dataset 运行，A3 的"与论文对比"列才有数据。
+
+### 影响
+
+- 此前**没有任何** 7scenes 数字，故本次变更不作废任何历史结果。
+- 7-Scenes 的 `TrainSplit.txt` / `TestSplit.txt` 是**按 sequence 划分**（`sequence1..N`），我们的 dev/report 是**按 scene** 划分，两者不冲突但报告中需注明。
+
+---
+
 ## v2.1 — 2026-11-16（dev 场景替换：7scenes/chess + dtu/scan24 → tum_rgbd/freiburg2_desk）
 
 ### 改了什么

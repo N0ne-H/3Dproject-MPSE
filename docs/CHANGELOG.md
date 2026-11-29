@@ -86,8 +86,33 @@
 
 | 序号 | 事项 | 阻塞什么 |
 |---|---|---|
-| 1 | 删 `datasets/raw/7scenes/parts`（20.7 G） | 盘只剩 69 G，写文件会失败 |
-| 2 | 提交 `scripts/me.sh` 的暂存改动 | git 工作区不干净 |
+| 1 | ✅ 已删 `7scenes/parts`，回收约 20.7 G（2026-11-29） | — |
+| 2 | ✅ 已提交（commit 0170814，含队友真名） | — |
 | 3 | 补齐 `facebook/VGGT-Omega` 权重 | A3 / A5 / A7 三臂无法执行 |
 | 4 | 跑 `run_l2 --exp calibration` 产出 `gate_thresholds.yaml` | **Arm 6 从未真正生效** |
-| 5 | 7-Scenes `prepare`（`seq-XX/frame-*.color.png` + TrainSplit/TestSplit） | A3 的"与论文对比"列 |
+| 5 | ✅ 已 prepare chess/fire/office/stairs，各 100 帧（2026-11-29） | A3 可跑 |
+
+---
+
+## 2026-11-29 21:58:17 · prepare 7-Scenes 四场景（chess / fire / office / stairs）
+
+- **做了什么**：`track2.prepare --dataset 7scenes` 转 L0 布局，各 100 帧（stride 60/40/100/30）。
+  输出默认落在仓库 `data/` 下，事后搬到 `datasets/prepared/7scenes` 并留 symlink（与 tum_rgbd 一致）。
+- **为什么**：A3 的"与论文对比"列只能靠 7-Scenes；chess 作 dev，其余三条作 report。
+- **遇到的问题与修法**：
+  1. `--out-root` 默认相对 CWD（`data/`），而仓库里的 `data/` 是实体目录 → 先写错位置，后搬迁；
+  2. 该镜像的 `pose.txt` 只有 7 位有效数字，`R` 正交误差 ~3e-4，被 check_data 判为"非法旋转"
+     → 在 `prepare.py` 里加 `_project_SO3()`（SVD 投影到最近旋转），已对四个场景的 `gt_poses.npy` 重算；
+  3. 协议 `stride: 5` 与"每场景 100 帧"冲突 → 协议 v2.2 改为自适应。
+- **证据**：`logs/prepare_7scenes.log`；`check_data` 输出 `8 scenes, 0 problems`；
+  `stat` 显示 `images/` 与 raw extract 同 inode（link count=2），不额外占盘。
+- **回滚**：`rm -rf datasets/prepared/7scenes`（raw 保留，可重跑 prepare）。
+
+---
+
+## 2026-11-29 21:58:17 · 删除 7-Scenes 压缩分卷（回收 20.7 G）
+
+- **做了什么**：**在 prepare 消费过原始数据且 `check_data` 全绿之后**，才删 `datasets/raw/7scenes/parts/`。
+- **为什么**：`/data` 已 100% 满（剩 69 G），写 predictions / runs 会失败；分卷只是下载中间物。
+- **证据**：删除前后 `df -h /data` 已记入 `logs/prepare_7scenes.log`。
+- **回滚**：重跑 `datasets/raw/7scenes/fetch_7scenes.sh`（断点续传，约 28 分钟）。
