@@ -88,7 +88,7 @@
 |---|---|---|
 | 1 | ✅ 已删 `7scenes/parts`，回收约 20.7 G（2026-11-29） | — |
 | 2 | ✅ 已提交（commit 0170814，含队友真名） | — |
-| 3 | 补齐 `facebook/VGGT-Omega` 权重 | A3 / A5 / A7 三臂无法执行 |
+| 3 | ✅ 已从 ModelScope 补齐（4.577 GB，sha256 通过，2026-11-29） | — |
 | 4 | 跑 `run_l2 --exp calibration` 产出 `gate_thresholds.yaml` | **Arm 6 从未真正生效** |
 | 5 | ✅ 已 prepare chess/fire/office/stairs，各 100 帧（2026-11-29） | A3 可跑 |
 
@@ -116,3 +116,17 @@
 - **为什么**：`/data` 已 100% 满（剩 69 G），写 predictions / runs 会失败；分卷只是下载中间物。
 - **证据**：删除前后 `df -h /data` 已记入 `logs/prepare_7scenes.log`。
 - **回滚**：重跑 `datasets/raw/7scenes/fetch_7scenes.sh`（断点续传，约 28 分钟）。
+
+---
+
+## 2026-11-29 22:11:18 · 补齐 VGGT-Omega 权重（HF gated → 改走 ModelScope）
+
+- **做了什么**：下载 `vggt_omega_1b_416_reproduce.pt`（4.577 GB）+ `configuration.json` / `README.md` / `LICENSE.txt`，
+  逐文件 sha256 全部匹配；`torch.load` 自检通过（1411 张量 / 1.144 B 参数 / 43.7 s）。
+- **为什么**：HF 上 `facebook/VGGT-Omega` 是 **gated=manual**，`hf-mirror.com` 返回 **403**，`huggingface.co` 直连不通；
+  ModelScope 有同名镜像且含官方复现版权重。A3 / A5 / A7 三臂需要它。
+- **踩的坑**：先前那次 `hf download` 只留下 36 KB 的 LICENSE，看起来像"下了一半"，实际是 403 被静默吞掉。
+  残目录已改名 `hf/hub/models--facebook--VGGT-Omega.broken-20261129` 留证。
+- **证据**：`logs/weight_download.log`（4 个文件的 sha256 比对 + load 自检）；`weights/VGGT-Omega/`；`weights/README.md`。
+- **待衔接**：代码里改用本地路径 `weights/VGGT-Omega/vggt_omega_1b_416_reproduce.pt`，不要再用 HF id。
+- **回滚**：`rm -rf weights/VGGT-Omega`（约 4.6 GB，可从 ModelScope 重下）。
