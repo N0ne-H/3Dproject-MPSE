@@ -6,8 +6,8 @@
 who="${1:-}"
 case "$who" in
   hhm) name="黄贺鸣";  email="12511303@mail.sustech.edu.cn" ;;
-  b)   name="队友1";   email="teammate1@ai206.local" ;;
-  c)   name="队友2";   email="teammate2@ai206.local" ;;
+  b)   name="刘沛轩";   email="12510223@mail.sustech.edu.cn" ;;
+  c)   name="胡乐怡";   email="12310435@mail.sustech.edu.cn" ;;
   *)
     echo "用法: source scripts/me.sh <hhm|b|c>   （代号表见 scripts/me.sh 开头）"
     return 1 2>/dev/null || exit 1 ;;

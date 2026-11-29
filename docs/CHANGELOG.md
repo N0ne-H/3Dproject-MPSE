@@ -1,0 +1,93 @@
+# 变更史（人读版）
+
+> 作用：回答"这个东西是谁、什么时候、为什么改的"。机器输出在 `logs/`，代码改动在 `git log`，
+> 本文件补的是**两者之间的空白**：批量操作、下载、删改、以及当时的判断依据。
+
+规则：**只追加，不改历史条目。** 每条写四件事——做了什么 / 为什么 / 证据在哪 / 怎么回滚。
+
+---
+
+## 2026-11-22 21:33 · 下载 7-Scenes（官方镜像已死，走 hf-mirror）
+
+- **做了什么**：先下 `bluenot/7scenesstair`（1.5 G 单场景探针），再下 `kronecker0122/7-scenes` 四个分卷（20.7 G），校验总字节 `20688421300` 后自动解压到 `datasets/raw/7scenes/extract/`。
+- **为什么**：评分要"与论文对比"，而 VGGT 论文的 AUC 表就在 7-Scenes 上；官方 `download.microsoft.com` 返回 `400 File does not exists in Dms`。
+- **证据**：`datasets/raw/7scenes/fetch.log`（176 KB，含每卷进度与最终校验）、`datasets/raw/7scenes/fetch_7scenes.sh`。
+- **结果**：21 G，7 个场景齐全；`fire/seq-01` 校验 1000 color + 1000 depth + 1000 pose。
+- **回滚**：`rm -rf datasets/raw/7scenes`（可重下，见上面的 .sh）。
+
+---
+
+## 2026-11-22 22:39 · git 初始化 + 迁移前快照
+
+- **做了什么**：在 `~/track2` 上 `git init -b main`，写 `.gitignore`，提交 baseline。
+- **为什么**：迁移是破坏性操作，先有快照才能回滚；且报告的个人分要看 git 历史。
+- **证据**：commit `5abd684`；迁移前目录树 `docs/ops/_premigration_tree.txt`。
+- **回滚**：`git reset --hard 5abd684`。
+
+---
+
+## 2026-11-22 22:42 · 迁移：数据/权重/仓库搬到 /data，旧路径改符号链接
+
+- **做了什么**：`datasets/raw` + `datasets/prepared` + `weights/hf` 迁到 `/data/AI206/ai206group3/`；仓库本体育到 `/data/.../track2`；`~/track2`、`data/_raw`、`data/tum_rgbd`、`.cache/hf` 全部改成 symlink；南头的旧脚本与 colmap 工程归档到 `legacy/`。
+- **为什么**：`/` 只剩 1.4 T 且是全班的系统盘；同一个项目原来散在三个地方、两个分区。
+- **证据**：`logs/migration.log`（280 KB，每步 `[OK]/[!!]` + `mv` 输出）；commit `046c749`。
+- **副作用**：`~/track2` 体积降到 0（纯链接），`/` 回收约 35 G。
+- **回滚**：`logs/migration.log` 里有每一步的源路径与目标路径，逐条反向 `mv` 即可。
+
+---
+
+## 2026-11-22 22:43 · 修链接 + 清理误入 git 的大件 + 建 origin
+
+- **做了什么**：`_raw` 因目标已存在（空的 7scenes）导致 mv 冲突，手工重建 symlink；`.gitignore` 补 `.venv/ *.db *.tar.gz *.ply *.bin` 并把已入库的虚拟环境移出索引；建 bare origin 与三个 clone。
+- **为什么**：队友的 recon 目录里带了整个 `.venv`，第一次 commit 把它收进了 git。
+- **证据**：`logs/fixup.log`；commit `fe97678`；脚本 `docs/ops/fixup.sh`。
+- **回滚**：`git revert fe97678`（历史里的对象仍在 `.git`，148 M，可接受）。
+
+---
+
+## 2026-11-22 22:44 · pre-commit 自检钩子 + AGENTS.md 纪律
+
+- **做了什么**：`scripts/hooks/pre-commit` 跑 `track2.selftest`，依赖缺失时放行、明确失败才拒绝提交；`AGENTS.md` 追加协作纪律。
+- **为什么**：队友会用别的 agent 改代码，需要一个自动闸门；且 agent 会读 `AGENTS.md`。
+- **证据**：commit `d7e7977`；钩子实测 `exit=0`。
+- **回滚**：`rm .git/hooks/pre-commit`。
+
+---
+
+## 2026-11-22 22:45 · 修 check_data：rglob 不跟 symlink
+
+- **做了什么**：`check_data.py` 从 `Path.rglob("gt_poses.npy")` 改成 `os.walk(followlinks=True)`。
+- **为什么**：迁移后 `data/_raw`、`data/<dataset>` 都是 symlink，`rglob` 不跟进 → 误报"数据未准备"。这是迁移逼出来的真实 bug。
+- **证据**：commit `e0671ed`；修完 `4 scenes, 0 problems`。
+- **回滚**：`git revert e0671ed`（但会重新引入误报）。
+
+---
+
+## 2026-11-23 00:00 · 协作流程：先分所有权，后简化为单目录
+
+- **做了什么（第一次）**：建 `docs/OWNERS.md` 文件所有权表、`docs/lead/`、把 `/data` 根的运维脚本归档进 `docs/ops/`、写 `configs/gate_thresholds.yaml.template`。
+- **做了什么（第二次，推翻第一次的复杂度）**：删除 `work/A|B|C` 三个 clone 与 `feat/lead-l3-gate` 分支；`OWNERS.md` 改成"代码谁都能改，只保留 `results/*.jsonl` 与 `datasets/raw` 两条硬约束"；新增 `scripts/me.sh` 用环境变量设定提交身份。
+- **为什么**：三人小项目走"分支 + 合并闸门"太重；但身份必须能区分，否则 git 历史无法支撑贡献声明（个人分 κ 依赖它）。
+- **证据**：commit `466c825`、`424d78c`、`dd3927e`；`AGENTS.md` 现为极简版纪律。
+- **回滚**：`git reset --hard 466c825^` 可回到"分支 + 所有权"那套。
+
+---
+
+## 2026-11-29 21:30 · 状态盘点（本次）
+
+- **做的事**：只读检查，未改动任何文件。
+- **发现**：① `/data` 已 100% 满（剩 69 G），我们只占 78 G，其余是别组的；② 6 天零提交、零新实验；③ `scripts/me.sh` 已被填入队友真名但**卡在暂存区未提交**；④ `gate_thresholds.yaml` 仍不存在 → 门控变体全部退化；⑤ VGGT-Omega 权重仍不完整。
+- **已有硬证据**：`l3_ablation.jsonl` 里 `vggt_ba_uncond` 在 fr1_xyz 上 ATE 0.0918 vs `vggt_ba_none` 0.0103 —— **无条件 BA 让误差恶化 8.9 倍**，这是 Arm 6 的立论基础。
+- **证据**：`results/l3_ablation.jsonl`、`logs/migration.log`。
+
+---
+
+## 待办（未完成，按优先级）
+
+| 序号 | 事项 | 阻塞什么 |
+|---|---|---|
+| 1 | 删 `datasets/raw/7scenes/parts`（20.7 G） | 盘只剩 69 G，写文件会失败 |
+| 2 | 提交 `scripts/me.sh` 的暂存改动 | git 工作区不干净 |
+| 3 | 补齐 `facebook/VGGT-Omega` 权重 | A3 / A5 / A7 三臂无法执行 |
+| 4 | 跑 `run_l2 --exp calibration` 产出 `gate_thresholds.yaml` | **Arm 6 从未真正生效** |
+| 5 | 7-Scenes `prepare`（`seq-XX/frame-*.color.png` + TrainSplit/TestSplit） | A3 的"与论文对比"列 |
