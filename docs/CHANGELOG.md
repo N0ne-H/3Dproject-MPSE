@@ -92,6 +92,7 @@
 | 4 | 跑 `run_l2 --exp calibration` 产出 `gate_thresholds.yaml` | **Arm 6 从未真正生效** |
 | 5 | ✅ 已 prepare chess/fire/office/stairs，各 100 帧（2026-11-29） | A3 可跑 |
 | 6 | ✅ 7-Scenes 七场景全就位（2026-12-03，补 heads/pumpkin/redkitchen）；同修 `prepare.py` 语法错误 | 主表六个 report 场景齐了 |
+| 7 | ✅ 7-Scenes 采样修正：按官方 TestSplit 过滤 + stride 自适应，7 场景全量重跑（2026-12-03） | 不再"训练序列混进评测集" |
 
 ---
 
@@ -167,3 +168,43 @@
   输出落在正确位置，无需事后搬迁。
 - **备注**：已 prepare 的四个场景数据未改动，仍有效（本次只新增三个场景）。
 - **回滚**：`rm -rf datasets/prepared/7scenes/{heads,pumpkin,redkitchen}`（raw 保留，可重跑）。
+
+---
+
+## 2026-12-03 17:20 · 7-Scenes 采样修正：按官方 TestSplit 过滤 + stride 自适应
+
+- **做了什么**：改 `track2/prepare_7scenes` 并**重跑全部 7 个 7-Scenes 场景**。
+  1. 新增 `read_7scenes_split()`：读场景目录下的 `TestSplit.txt` / `TrainSplit.txt`（官方文件每行列的是
+     **序列名** `sequenceN`，映射到磁盘目录 `seq-0N`），只保留协议 `split` 指定的序列；
+     `meta.json` 追加 `split` / `sequences` / `n_frames_total` 三个字段。
+  2. 实现协议 `stride: null` 的自适应：`stride = round(N_total / 100)`（`N_total` 为过滤后的帧数）。
+  3. `discover()` 修 7scenes 分支：原来返回 `seq-*` 目录名，改为返回场景名（`p.parent.parent.name`）。
+  4. CLI 把协议里的 `split` 透传进转换器；`stride: null` 不再 `int(None)` 报错。
+- **为什么**：旧代码 `rglob("*.pose.txt")` 收**全部** seq，再 `items[::stride]` 全局下采样
+  → 每个场景的评测数据都混进了 `TrainSplit` 的序列（见下表「旧 seq」，逐场景核对过），
+  违反协议 `split: test`，即**评测集混入训练序列**；且 `stride: null` 从未实现，之前靠手工传 `--stride` 绕过。
+- **影响 / 旧 vs 新**（每场景仍为 100 帧）：
+
+  | 场景 | split | 旧：用到的 seq | 旧 stride | 新：用到的 seq | 新 stride |
+  |---|---|---|---|---|---|
+  | chess | test | seq-01..06（全 6 条） | 60 | seq-03, seq-05 | 20 |
+  | fire | test | seq-01..04（全 4 条） | 40 | seq-03, seq-04 | 20 |
+  | heads | test | seq-01, seq-02 | 20 | seq-01 | 10 |
+  | office | test | seq-01..10（全 10 条） | 100 | seq-02, 06, 07, 09 | 40 |
+  | pumpkin | test | seq-01,02,03,06,07,08 | 60 | seq-01, seq-07 | 20 |
+  | redkitchen | test | seq-01..14（12 条） | 120 | seq-03,04,06,12,14 | 50 |
+  | stairs | test | seq-01..06（全 6 条） | 30 | seq-01, seq-04 | 10 |
+
+- **不作废任何结果**：`results/*.jsonl` 与 `predictions/` 中**没有任何 7scenes 记录**（本次已 grep 确认），
+  重跑不影响历史数字；TUM 数据未触碰；`datasets/raw` 只读、未改。
+- **证据**：
+  - 提交 `67f36ea`（只改 `track2/prepare.py`；作者 胡乐怡 <12310435@mail.sustech.edu.cn>，已 push）；
+  - 7 个 `meta.json` 的 `sequences` 与各场景官方 `TestSplit.txt` 逐条一致；
+  - `check_data --root data --strict` → **`11 scenes, 0 problems`**；`selftest` → `SELFTEST OK`；
+  - inode 硬证（heads）：`data/7scenes/heads/images/000000.png` 与
+    `.../heads/seq-01/frame-000000.color.png` **同 inode 23730042**；`000090.png` 与
+    `seq-01/frame-000900.color.png` 同 inode 23732742；train 的 `seq-02` inode 不同、未被引用。
+- **备注（协议层）**：未改 `docs/eval_protocol.yaml` 的 stride/align/scene；本次只是让代码**真正执行**了
+  协议中早已写明的 `split: test` 与 `stride: null`，故未新增 CHANGELOG_protocol 条目。
+  （遗留：`eval_protocol.yaml` 的 `version` 仍写 `2.1`，与 CHANGELOG_protocol 的 v2.2 不一致，待单独修。）
+- **回滚**：`git revert 67f36ea`，删 `datasets/prepared/7scenes/*` 后用旧 `--stride` 重跑（raw 保留）。
