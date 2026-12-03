@@ -208,7 +208,7 @@ def prepare_7scenes(raw: Path, scene: str, out: Path, stride: int, *, dry_run=Fa
             continue
         # 7-Scenes pose.txt 已经是 c2w（世界<-相机），单位米
         T = read_pose_txt_4x4(pose)
-        T[:3, :3] = _project_SO3(T[:3, :3)
+        T[:3, :3] = _project_SO3(T[:3, :3])
         items.append((pose.parent.name, pose.name, img, T))
     if not items:
         raise FileNotFoundError(f"no *.pose.txt under {root}")
