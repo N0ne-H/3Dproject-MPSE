@@ -191,16 +191,46 @@ def _project_SO3(M: np.ndarray) -> np.ndarray:
     return U @ np.diag([1.0, 1.0, d]) @ Vt
 
 
-def prepare_7scenes(raw: Path, scene: str, out: Path, stride: int, *, dry_run=False,
-                    copy_mode="hardlink") -> dict:
+SEVEN_SCENES_MAX_FRAMES = 100   # 协议 global.max_frames_default；stride=null 时每场景自适应到 ~100 帧
+
+
+def read_7scenes_split(root: Path, split: str) -> set[str] | None:
+    """读 7-Scenes 官方 split 文件，返回允许的 sequence 目录名集合（如 {'seq-03','seq-05'}）。
+
+    官方 TestSplit.txt / TrainSplit.txt 每行列一个**序列名**（`sequence3`），不是帧号，
+    映射到磁盘目录 `seq-03`。文件不存在时返回 None，由调用方回退到全部序列。
+    """
+    fname = {"test": "TestSplit.txt", "train": "TrainSplit.txt"}.get(split)
+    if fname is None:
+        raise ValueError(f"7scenes: unknown split {split!r} (expect 'test' or 'train')")
+    path = root / fname
+    if not path.exists():
+        return None
+    names = set()
+    for ln in path.read_text().splitlines():
+        digits = "".join(ch for ch in ln if ch.isdigit())
+        if digits:
+            names.add(f"seq-{int(digits):02d}")
+    return names
+
+
+def prepare_7scenes(raw: Path, scene: str, out: Path, stride: int | None, *, split: str = "test",
+                    max_frames: int = SEVEN_SCENES_MAX_FRAMES,
+                    dry_run=False, copy_mode="hardlink") -> dict:
     root = raw / scene
     if not root.is_dir():
         cands = [p for p in raw.rglob(scene) if p.is_dir()]
         if not cands:
             raise FileNotFoundError(f"{scene} not found under {raw}")
         root = cands[0]
+    allowed = read_7scenes_split(root, split)
+    if allowed is None:
+        log(f"[warn] {scene}: {split} split file missing -> using ALL sequences")
     items = []
     for pose in sorted(root.rglob("*.pose.txt")):
+        seq = pose.parent.name
+        if allowed is not None and seq not in allowed:
+            continue
         img = pose.with_name(pose.name.replace(".pose.txt", ".color.png"))
         if not img.exists():
             img = pose.with_name(pose.name.replace(".pose.txt", ".color.jpg"))
@@ -209,14 +239,19 @@ def prepare_7scenes(raw: Path, scene: str, out: Path, stride: int, *, dry_run=Fa
         # 7-Scenes pose.txt 已经是 c2w（世界<-相机），单位米
         T = read_pose_txt_4x4(pose)
         T[:3, :3] = _project_SO3(T[:3, :3])
-        items.append((pose.parent.name, pose.name, img, T))
+        items.append((seq, pose.name, img, T))
     if not items:
-        raise FileNotFoundError(f"no *.pose.txt under {root}")
+        raise FileNotFoundError(f"no *.pose.txt under {root} for split={split}")
+    # 按 (序列, 帧号) 排序 -> 同一序列内轨迹连续；序列之间是同世界系下的真实跳转
     items.sort(key=lambda x: (x[0], x[1]))
+    if stride is None:                       # 自适应：每场景 ~max_frames 帧（协议 stride: null）
+        stride = max(1, round(len(items) / max_frames))
     frames = [(img, T) for _, _, img, T in items[::stride]]
+    seqs = sorted({s for s, _, _, _ in items})
     return write_scene(out, frames, dataset="7scenes", scene=scene, stride=stride, align="se3",
                        intrinsics=INTRINSICS["7scenes"], copy_mode=copy_mode, dry_run=dry_run,
-                       extra={"raw_root": str(root)})
+                       extra={"raw_root": str(root), "split": split, "sequences": seqs,
+                              "n_frames_total": len(items)})
 
 
 # --------------------------------------------------------------------------- TUM-RGBD
@@ -367,7 +402,8 @@ CONVERTERS = {
 
 def discover(raw: Path, dataset: str) -> list[str]:
     if dataset == "7scenes":
-        return sorted({p.parent.name for p in raw.rglob("*.pose.txt")})
+        # pose 位于 <raw>/<scene>/<seq-xx>/frame-*.pose.txt，场景名是 seq 的父目录
+        return sorted({p.parent.parent.name for p in raw.rglob("*.pose.txt")})
     if dataset == "tum_rgbd":
         return sorted({p.parent.name for p in raw.rglob("groundtruth.txt")})
     if dataset == "kitti_odom":
@@ -408,9 +444,13 @@ def main(argv=None) -> int:
         if not scenes:
             log(f"[warn] {ds}: no scene detected under {args.raw}")
             continue
+        ds_cfg = protocol.get("datasets", {}).get(ds, {}) or {}
         stride = args.stride
         if stride is None:
-            stride = int((protocol.get("datasets", {}).get(ds, {}) or {}).get("stride", 1))
+            # 协议 stride 可能为 null（自适应，如 7scenes）；None 交由转换器内部解析
+            proto_stride = ds_cfg.get("stride")
+            stride = int(proto_stride) if proto_stride is not None else None
+        extra_kw = {"split": ds_cfg.get("split", "test")} if ds == "7scenes" else {}
         for sc in scenes:
             out = args.out_root / ds / sc
             if out.exists() and not args.force and not args.dry_run:
@@ -418,7 +458,7 @@ def main(argv=None) -> int:
                 continue
             try:
                 CONVERTERS[ds](args.raw, sc, out, stride,
-                               dry_run=args.dry_run, copy_mode=args.copy_mode)
+                               dry_run=args.dry_run, copy_mode=args.copy_mode, **extra_kw)
             except Exception as exc:
                 log(f"[error] {ds}/{sc}: {type(exc).__name__}: {exc}")
     return 0
