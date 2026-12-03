@@ -3,9 +3,9 @@
 # 协议是唯一权威：任何 stride / align / scene 列表的改动必须先改这里，再全量重跑，
 # 并在 docs/CHANGELOG_protocol.md 里补一条带证据的记录。
 
-version: 2.1
-frozen_at: "2026-11-16"
-supersedes: 2
+version: 2.2
+frozen_at: "2026-11-29"
+supersedes: 2.1
 owner: track2-team
 
 global:
@@ -38,7 +38,7 @@ datasets:
     dev_scenes: [chess]
     report_scenes: [fire, heads, office, pumpkin, redkitchen, stairs]
     status: available          # 2026-11-29 经 hf-mirror 取得并 prepare（原官方镜像已死）（download.microsoft.com → HTTP 400 File does not exists in Dms）
-    notes: "VGGT 训练可能见过；主投 AUC 表；不用于泛化论证。数据未到手，dev 职责暂由 tum_rgbd/freiburg2_desk 承担"
+    notes: "VGGT 训练可能见过；主投 AUC 表；不用于泛化论证。自 v2.2 起数据可用（dev 场景 chess；官方 split 按 sequence 划分，本协议按 scene 划分，见 CHANGELOG v2.2）"
 
   tum_rgbd:
     align: se3
