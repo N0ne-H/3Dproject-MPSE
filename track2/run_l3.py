@@ -147,7 +147,7 @@ def pairwise_umeyama(i, j, poses, pts, stride=8):
     a, b = Pi[ok], Pj[ok]
     d = np.linalg.norm(a - b, axis=1)
     keep = d < np.quantile(d, 0.8)                      # 只用残差小的 80% 做初值
-    s, R, t, _ = eval_pose.umeyama(a[keep], b[keep], with_scale=False)
+    R, t, s = eval_pose.umeyama(a[keep], b[keep], with_scale=False)
     T = np.eye(4)
     T[:3, :3] = R
     T[:3, 3] = t
@@ -395,7 +395,8 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                                 "gt_used_in_optimizer": False}}
         with out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        print(f"[{v}] {ds}/{sc} ate={mtr['ate']:.4f} (base {base_ate:.4f}) "
+        base_str = f"{base_ate:.4f}" if base_ate is not None else "n/a"
+        print(f"[{v}] {ds}/{sc} ate={mtr['ate']:.4f} (base {base_str}) "
               f"auc30={mtr['auc30']:.3f} g_mean={info.get('g_mean', 0):.2f}"
               + ("  <<< COLLAPSE" if collapse else ""))
     return 0

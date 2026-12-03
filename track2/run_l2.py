@@ -393,7 +393,10 @@ def exp_calibration(cfg: dict, l2: dict, data_root: Path, root: Path) -> int:
                 "err_mix_mean_deg": float(err_mix.mean()),
             }
             tau = float(np.quantile(err_mix, 0.8))       # 定义"坏 pair"：误差最高的 20%
-            labels = (err_mix > tau).astype(float)
+            # label 取"好 pair"=1（误差 <= 80 分位）。门控输出必须正比于"可信"，
+            # 才能直接当 L3 里残差的权重；若取"坏 pair"=1，gate 方向会反，
+            # 且 bias 为负导致 (sigmoid>=0.5) 恒 False、全部 pair 被拒 -> gated 退化为基线。
+            labels = (err_mix <= tau).astype(float)
             if split == "dev":
                 dev_feats.append(F)
                 dev_labels.append(labels)
@@ -411,7 +414,7 @@ def exp_calibration(cfg: dict, l2: dict, data_root: Path, root: Path) -> int:
         if y.min() != y.max():
             gate = fit_gate(F, y, ["overlap", "parallax", "rotation"])
             gate.update({"calibration_split": "dev_only",
-                         "labels": "pair error > 80th pct within dev scene",
+                         "labels": "pair error <= 80th pct within dev scene (good=1)",
                          "formula": "sigmoid(w_overlap*z_overlap + w_parallax*z_parallax"
                                     " + w_rotation*z_rotation + bias)",
                          "tau_g": 0.5})
