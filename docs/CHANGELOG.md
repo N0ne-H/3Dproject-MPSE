@@ -91,6 +91,7 @@
 | 3 | ✅ 已从 ModelScope 补齐（4.577 GB，sha256 通过，2026-11-29） | — |
 | 4 | 跑 `run_l2 --exp calibration` 产出 `gate_thresholds.yaml` | **Arm 6 从未真正生效** |
 | 5 | ✅ 已 prepare chess/fire/office/stairs，各 100 帧（2026-11-29） | A3 可跑 |
+| 6 | ✅ 7-Scenes 七场景全就位（2026-12-03，补 heads/pumpkin/redkitchen）；同修 `prepare.py` 语法错误 | 主表六个 report 场景齐了 |
 
 ---
 
@@ -130,3 +131,39 @@
 - **证据**：`logs/weight_download.log`（4 个文件的 sha256 比对 + load 自检）；`weights/VGGT-Omega/`；`weights/README.md`。
 - **待衔接**：代码里改用本地路径 `weights/VGGT-Omega/vggt_omega_1b_416_reproduce.pt`，不要再用 HF id。
 - **回滚**：`rm -rf weights/VGGT-Omega`（约 4.6 GB，可从 ModelScope 重下）。
+
+---
+
+## 2026-12-03 16:01 · 修 prepare.py 语法错误（HEAD 上该命令完全不可用）
+
+- **做了什么**：`track2/prepare.py:211` 补回缺失的右括号 —— `_project_SO3(T[:3, :3)` → `_project_SO3(T[:3, :3])`。
+- **为什么**：该行缺右括号，模块**无法被 Python 解析**，`python -m track2.prepare` 对**任何**数据集都直接
+  `SyntaxError` 退出（不是只坏 7-Scenes 一条分支）。任何要重新 prepare 的人都会第一步就卡死。
+- **不一致处（待查）**：提交 `62fcfb0` 的说明称该次 prepare 成功且用了 `_project_SO3`，但同一提交引入的这一行
+  在 HEAD 上编译不过。说明与实际提交内容对不上，成因未查明。
+- **影响范围**：仅 `prepare.py`。`compileall` 扫全包 12 个 py 文件，其余无语法错误。
+- **证据**：`git diff -- track2/prepare.py` 只有这一行；修后 `python -m track2.selftest` → `SELFTEST OK`；
+  三个场景 `--dry-run` 正常输出首末帧与相机中心。
+- **回滚**：`git revert <本提交>`（但会重新引入无法 import 的状态）。
+
+---
+
+## 2026-12-03 16:05 · 7-Scenes 补齐 heads / pumpkin / redkitchen（七场景全就位）
+
+- **做了什么**：对三个缺失场景跑 `track2.prepare --dataset 7scenes --out-root data`，
+  各取 100 帧（自适应 stride = 原始帧数 / 100）：heads 20（2000 帧）、pumpkin 60（6000 帧）、redkitchen 120（12000 帧）。
+- **为什么**：协议 `report_scenes` 要求 `fire / heads / office / pumpkin / redkitchen / stairs` 六个场景上表，
+  而 `62fcfb0` 只 prepare 了 chess / fire / office / stairs —— heads、pumpkin、redkitchen 三个**主表场景缺数据**。
+- **命令**（复现用；`--out-root` 默认相对 CWD）：
+  ```bash
+  cd /data/AI206/ai206group3/track2
+  RAW=data/_raw/7scenes/extract/7-Scenes/OpenDataLab___7-Scenes/raw
+  python -m track2.prepare --dataset 7scenes --scene heads      --raw $RAW --stride 20  --out-root data
+  python -m track2.prepare --dataset 7scenes --scene pumpkin    --raw $RAW --stride 60  --out-root data
+  python -m track2.prepare --dataset 7scenes --scene redkitchen --raw $RAW --stride 120 --out-root data
+  ```
+- **证据**：`check_data --root data` → **`11 scenes, 0 problems`**（TUM 4 + 7-Scenes 7），
+  七个 7-Scenes 场景各 100 帧；`data/7scenes` 是指向 `datasets/prepared/7scenes` 的 symlink，
+  输出落在正确位置，无需事后搬迁。
+- **备注**：已 prepare 的四个场景数据未改动，仍有效（本次只新增三个场景）。
+- **回滚**：`rm -rf datasets/prepared/7scenes/{heads,pumpkin,redkitchen}`（raw 保留，可重跑）。
