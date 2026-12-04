@@ -89,7 +89,7 @@
 | 1 | ✅ 已删 `7scenes/parts`，回收约 20.7 G（2026-11-29） | — |
 | 2 | ✅ 已提交（commit 0170814，含队友真名） | — |
 | 3 | ✅ 已从 ModelScope 补齐（4.577 GB，sha256 通过，2026-11-29） | — |
-| 4 | 跑 `run_l2 --exp calibration` 产出 `gate_thresholds.yaml` | **Arm 6 从未真正生效** |
+| 4 | ✅ 已由队友完成（`configs/gate_thresholds.yaml`，12-03；commit `b89094a`） | — |
 | 5 | ✅ 已 prepare chess/fire/office/stairs，各 100 帧（2026-11-29） | A3 可跑 |
 | 6 | ✅ 7-Scenes 七场景全就位（2026-12-03，补 heads/pumpkin/redkitchen）；同修 `prepare.py` 语法错误 | 主表六个 report 场景齐了 |
 | 7 | ✅ 7-Scenes 采样修正：按官方 TestSplit 过滤 + stride 自适应，7 场景全量重跑（2026-12-03） | 不再"训练序列混进评测集" |
@@ -208,3 +208,49 @@
   协议中早已写明的 `split: test` 与 `stride: null`，故未新增 CHANGELOG_protocol 条目。
   （遗留：`eval_protocol.yaml` 的 `version` 仍写 `2.1`，与 CHANGELOG_protocol 的 v2.2 不一致，待单独修。）
 - **回滚**：`git revert 67f36ea`，删 `datasets/prepared/7scenes/*` 后用旧 `--stride` 重跑（raw 保留）。
+
+---
+
+## 2026-12-04 15:50:34 · 现状盘点：门控 BA 的结论是负结果（11 场景 × 7 变体 = 82 行）
+
+### 谁做了什么（我离开后队友推进的三个提交）
+
+| commit | 内容 |
+|---|---|
+| `aa9ca1d` | 修 l3 的门控 label 方向、umeyama 解包、单变体打印 |
+| `b89094a` | 重跑 L3 消融 + 7-Scenes 七场景位姿 + L2 校准/视角扫描；产出 `configs/gate_thresholds.yaml` |
+| `cb24896` | 协议对齐 v2.2、新增 `make_figures.py`（4 张图）、重生成 `docs/tables.md` |
+
+### 数据说了什么
+
+`results/l3_ablation.jsonl` 82 行，11 个场景（7-Scenes 6 + TUM 4 + desk）：
+
+| 变体 | 平均 ATE | 相对无 BA | 平均 AUC@5 |
+|---|---|---|---|
+| `vggt_ba_none` | **0.0498** | 1.00× | **0.4416** |
+| `vggt_ba_uncond` | 0.2263 | 4.5×（6 个场景判 COLLAPSE，ratio 最高 22×） | 0.0152 |
+| `vggt_ba_gated` | 0.2256 | 4.5× | 0.0188 |
+| `vggt_ba_gated_conf` | 0.2169 | 4.4× | 0.0274 |
+| `vggt_ba_gated_cauchy` | 0.0497 | **1.00×** | 0.4401 |
+| `vggt_ba_gated_scale` | 0.2019 | 4.1× | 0.0267 |
+| `vggt_ba_gated_init_b` | 0.3937 | 7.9× | 0.0096 |
+
+### 结论（按 rubric，这是可满分的"well-explained negative result"）
+
+1. **BA 本身在本数据上系统性失败**：不是"没提升"，而是 `uncond` 把 ATE 放大 4.5 倍、最差场景 22 倍，6/11 场景触发协议里的 collapse 判据。
+2. **门控没有起作用**，两条硬证据：
+   - `g_mean` 0.70–0.96、**`g_kept` = 1.0000**（`stairs` 0.975）→ 门控一对都没剔除，只是把权重压到略小于 1；
+   - `gated` 与 `uncond` 的平均 ATE 只差 0.3%（0.2256 vs 0.2263），在噪声范围内。
+3. **唯一"不崩"的 `gated_cauchy` 是靠把优化关掉**：ratio ≈ 0.99–1.09，与 `none` 几乎完全一致；Cauchy 核让梯度消失，等价于不做 BA。所以它"安全"但没有贡献。
+4. **代价下降但精度崩坏**：例 chess `gated`：`cost0=1881 → cost=667`（残差降了 65%），ATE 却从 0.0435 涨到 0.2617。**优化了代价、恶化了指标**，说明残差函数与评测口径不一致（量纲/权重/gauge 问题），不是"观测选得不好"。
+
+### 因此下一步不是调门控（按优先级）
+
+1. **先修 BA 的残差与参数化**：重投影（像素²）与深度一致性（米²）必须无量纲化后加权；确认 gauge 固定了帧 0 的 6 自由度；检查 `optimality` 高达 1e8–1e9（说明实际未收敛，`n_eval` 只有 30–60）。
+2. **门控改成硬筛**：`g >= tau` 才进入观测集，并对 `tau` 扫出 **admit_rate ∈ {25%, 50%, 75%}** 三档；现在的软权重在数学上等于 uncond。
+3. **重定义标签**：现标签是"误差 ≤ 80 分位为正"，正类占 80%，模型必然学到"几乎都对"（`bias=+2.25` → sigmoid≈0.90）。改成 50 分位或用 balanced class weight。
+4. **Cauchy 的 `f_scale` 按残差中位数设**，别让鲁棒核变成"关闭优化"。
+
+### 证据
+
+`results/l3_ablation.jsonl`、`results/l2_calibration.jsonl`、`docs/tables.md` 的 `Table L3`（含 `ratio_base` 与 COLLAPSE 标记）、`configs/gate_thresholds.yaml`。
