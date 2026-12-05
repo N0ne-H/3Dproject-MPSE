@@ -1,0 +1,15 @@
+---
+description: Commit each completed project change promptly
+alwaysApply: true
+---
+
+# Commit After Each Change
+
+- For every requested change that modifies this repository, finish the complete logical change, run the relevant checks, and create a new commit in the same task.
+- Keep commits small and focused. Group files that form one complete change; do not commit an incomplete intermediate state.
+- Check `git status` before editing and stage only the files changed for the current task. Never include another person's worktree changes.
+- Before committing, run `python -m track2.selftest` when changing project code or evaluation behavior, plus any relevant targeted checks.
+- Set the requested author identity with `source scripts/me.sh c`; do not modify Git configuration.
+- Create a new commit; do not amend an existing commit. Use a concise message that explains the purpose.
+- A commit does not imply a push. Push only when the user explicitly asks.
+- Read-only questions and explanations do not need empty commits.
