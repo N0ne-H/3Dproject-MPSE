@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -370,9 +371,13 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
     for v in variants:
         try:
             if v == "none":
+                t0 = time.time()
                 P, info = poses0.copy(), {"n_pairs": 0, "g_mean": 0.0}
+                rt = time.time() - t0
             else:
+                t0 = time.time()
                 P, info = refine(poses0, K, pts, depth, conf, gate, v, cfg, seed=cfg["seed"])
+                rt = time.time() - t0
         except Exception as exc:
             print(f"[fail] {v} {ds}/{sc}: {type(exc).__name__}: {exc}")
             if cfg.get("trace"):
@@ -388,7 +393,7 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                "ate": mtr["ate"], "rpe_t": mtr["rpe_t"], "rpe_r": mtr["rpe_r"],
                "auc5": mtr["auc5"], "auc15": mtr["auc15"], "auc30": mtr["auc30"],
                "cd_acc": None, "cd_comp": None, "cd_overall": None,
-               "runtime_s": None, "peak_vram_gb": None,
+               "runtime_s": round(rt, 3), "peak_vram_gb": 0.0,
                "extra": info | {"base_method": base, "variant": v,
                                 "base_ate": base_ate, "collapse": collapse,
                                 "gate_source": str(root / "configs" / "gate_thresholds.yaml"),
