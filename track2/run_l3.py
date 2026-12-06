@@ -365,29 +365,28 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
     if not gate.get("enabled") and any(v.startswith("gated") for v in variants):
         print(f"[warn] {ds}/{sc}: configs/gate_thresholds.yaml missing -> gated 变体退化为 uncond")
 
-    base_ate = None
+    baseline_metrics = eval_pose.evaluate(poses0, gt, align=cfg["align"], seed=cfg["seed"])
+    base_ate = baseline_metrics["ate"]
     out = root / "results" / "l3_ablation.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     for v in variants:
         try:
             if v == "none":
-                t0 = time.time()
                 P, info = poses0.copy(), {"n_pairs": 0, "g_mean": 0.0}
-                rt = time.time() - t0
+                rt = 0.0
+                mtr = baseline_metrics
             else:
                 t0 = time.time()
                 P, info = refine(poses0, K, pts, depth, conf, gate, v, cfg, seed=cfg["seed"])
                 rt = time.time() - t0
+                mtr = eval_pose.evaluate(P, gt, align=cfg["align"], seed=cfg["seed"])
         except Exception as exc:
             print(f"[fail] {v} {ds}/{sc}: {type(exc).__name__}: {exc}")
             if cfg.get("trace"):
                 import traceback
                 traceback.print_exc()
             continue
-        mtr = eval_pose.evaluate(P, gt, align=cfg["align"], seed=cfg["seed"])
-        if v == "none":
-            base_ate = mtr["ate"]
-        collapse = bool(base_ate and mtr["ate"] > 5.0 * base_ate and v == "uncond")
+        collapse = bool(v != "none" and mtr["ate"] > 5.0 * base_ate)
         rec = {"method": VARIANTS[v], "dataset": ds, "scene": sc, "n_frames": int(n),
                "seed": cfg["seed"], "align": cfg["align"],
                "ate": mtr["ate"], "rpe_t": mtr["rpe_t"], "rpe_r": mtr["rpe_r"],

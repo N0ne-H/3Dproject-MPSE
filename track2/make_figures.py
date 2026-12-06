@@ -70,66 +70,77 @@ def _families(rows: list[dict]) -> dict[str, list[dict]]:
 
 # --------------------------------------------------------------------- fig1: L3
 def fig_l3_ablation(rows: list[dict], outdir: Path, dpi: int) -> Path | None:
-    l3 = [r for r in rows if classify(r) == "l3"]
+    l3 = dedupe([r for r in rows if classify(r) == "l3"], "l3")
     if not l3:
         print("[fig1] no L3 rows, skipped")
         return None
 
-    # 每个 (dataset, scene) 的基线 ATE：优先取 variant=none 行，其次取行内 base_ate
-    base: dict[tuple, float] = {}
-    for r in l3:
-        ex = r.get("extra") or {}
-        k = (r.get("dataset"), r.get("scene"))
-        if ex.get("variant") == "none" and r.get("ate"):
-            base[k] = r["ate"]
-    for r in l3:
-        ex = r.get("extra") or {}
-        k = (r.get("dataset"), r.get("scene"))
-        if k not in base and ex.get("base_ate") and r.get("ate"):
-            base[k] = ex["base_ate"]
-
-    ratios: dict[str, list[float]] = defaultdict(list)
-    gmeans: dict[str, list[float]] = defaultdict(list)
-    for r in l3:
-        ex = r.get("extra") or {}
-        v = ex.get("variant")
-        k = (r.get("dataset"), r.get("scene"))
-        if v is None or not r.get("ate") or k not in base or not base[k]:
-            continue
-        ratios[v].append(r["ate"] / base[k])
-        if ex.get("g_mean") is not None:
-            gmeans[v].append(ex["g_mean"])
-
-    order = [v for v in L3_ORDER if v in ratios]
-    if not order:
-        print("[fig1] no computable ratios, skipped")
+    backbones = sorted({(r.get("extra") or {}).get("base_method") for r in l3
+                        if (r.get("extra") or {}).get("base_method")})
+    if not backbones:
+        print("[fig1] L3 rows have no base_method, skipped")
         return None
 
-    fig, ax = plt.subplots(figsize=(7.2, 4.2))
-    xs = np.arange(len(order))
-    med = [float(np.median(ratios[v])) for v in order]
-    cols = ["#4c72b0" if v == "none" else ("#c44e52" if v in ("uncond",) else "#55a868")
-            for v in order]
-    ax.bar(xs, med, color=cols, alpha=0.85, width=0.6, zorder=2)
-    for i, v in enumerate(order):
-        ax.scatter(np.full(len(ratios[v]), xs[i]) + np.linspace(-0.12, 0.12, len(ratios[v])),
-                   ratios[v], s=14, color="k", alpha=0.55, zorder=3)
-    ax.axhline(1.0, color="gray", ls="--", lw=1, zorder=1)
-    ax.axhline(5.0, color="#c44e52", ls=":", lw=1, zorder=1)
-    ax.text(len(order) - 0.5, 1.05, "基线 = 1.0", ha="right", va="bottom",
-            fontsize=8, color="gray")
-    ax.text(len(order) - 0.5, 5.2, "collapse 阈值 = 5.0", ha="right", va="bottom",
-            fontsize=8, color="#c44e52")
-    ax.set_yscale("log")
-    ax.set_xticks(xs)
-    ax.set_xticklabels([L3_LABEL.get(v, v) for v in order], fontsize=8)
-    ax.set_ylabel("ATE / ATE(基线)   [log]")
-    ax.set_title("L3 门控 BA 消融：各变体相对基线退化倍数\n"
-                 "(点=单个场景；柱=中位数)", fontsize=10)
-    n_pose = len({(r.get("dataset"), r.get("scene")) for r in l3})
-    ax.text(0.01, 0.98, f"{n_pose} 个场景；门控权重仅来自 dev 场景（禁泄漏）",
-            transform=ax.transAxes, fontsize=8, va="top", color="#555")
-    ax.grid(axis="y", alpha=0.3, zorder=0)
+    fig, axes = plt.subplots(1, len(backbones), figsize=(7.2 * len(backbones), 4.2),
+                             sharey=True, squeeze=False)
+    plotted = False
+    for ax, backbone in zip(axes[0], backbones):
+        subset = [r for r in l3 if (r.get("extra") or {}).get("base_method") == backbone]
+        base: dict[tuple, float] = {}
+        for r in subset:
+            ex = r.get("extra") or {}
+            k = (r.get("dataset"), r.get("scene"))
+            if ex.get("variant") == "none" and r.get("ate") is not None:
+                base[k] = r["ate"]
+        for r in subset:
+            ex = r.get("extra") or {}
+            k = (r.get("dataset"), r.get("scene"))
+            if k not in base and ex.get("base_ate") is not None:
+                base[k] = ex["base_ate"]
+
+        ratios: dict[str, list[float]] = defaultdict(list)
+        for r in subset:
+            ex = r.get("extra") or {}
+            variant = ex.get("variant")
+            k = (r.get("dataset"), r.get("scene"))
+            if variant is None or r.get("ate") is None or not base.get(k):
+                continue
+            ratios[variant].append(r["ate"] / base[k])
+
+        order = [v for v in L3_ORDER if v in ratios]
+        if not order:
+            ax.set_visible(False)
+            continue
+        plotted = True
+        xs = np.arange(len(order))
+        med = [float(np.median(ratios[v])) for v in order]
+        cols = ["#4c72b0" if v == "none" else ("#c44e52" if v == "uncond" else "#55a868")
+                for v in order]
+        ax.bar(xs, med, color=cols, alpha=0.85, width=0.6, zorder=2)
+        for i, variant in enumerate(order):
+            values = ratios[variant]
+            ax.scatter(np.full(len(values), xs[i]) + np.linspace(-0.12, 0.12, len(values)),
+                       values, s=14, color="k", alpha=0.55, zorder=3)
+        ax.axhline(1.0, color="gray", ls="--", lw=1, zorder=1)
+        ax.axhline(5.0, color="#c44e52", ls=":", lw=1, zorder=1)
+        ax.text(len(order) - 0.5, 1.05, "基线 = 1.0", ha="right", va="bottom",
+                fontsize=8, color="gray")
+        ax.text(len(order) - 0.5, 5.2, "collapse 阈值 = 5.0", ha="right", va="bottom",
+                fontsize=8, color="#c44e52")
+        ax.set_yscale("log")
+        ax.set_xticks(xs)
+        ax.set_xticklabels([L3_LABEL.get(v, v) for v in order], fontsize=8)
+        ax.set_ylabel("ATE / ATE(同 backbone 基线)   [log]")
+        ax.set_title(f"{backbone}: L3 BA 消融\n(点=单个场景；柱=中位数)", fontsize=10)
+        n_pose = len({(r.get("dataset"), r.get("scene")) for r in subset})
+        ax.text(0.01, 0.98, f"{n_pose} 个场景；门控权重仅来自 dev 场景",
+                transform=ax.transAxes, fontsize=8, va="top", color="#555")
+        ax.grid(axis="y", alpha=0.3, zorder=0)
+
+    if not plotted:
+        print("[fig1] no computable ratios, skipped")
+        plt.close(fig)
+        return None
     fig.tight_layout()
     out = outdir / "fig1_l3_ablation.png"
     fig.savefig(out, dpi=dpi)
