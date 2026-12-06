@@ -430,7 +430,7 @@ def main(argv=None) -> int:
            "stride_cap": args.stride_cap, "max_pairs": args.max_pairs,
            "prior_weight": args.prior_weight, "max_nfev": args.max_nfev,
            "align": args.align, "seed": args.seed, "trace": args.trace}
-    variants = list(VARIANTS) if args.variant == "all" else [args.variant]
+    variants = list(VARIANTS) if args.variant == "all" else args.variant.split(",")
     for v in variants:
         if v not in VARIANTS:
             raise SystemExit(f"unknown variant {v!r}; choose from {sorted(VARIANTS)}")
