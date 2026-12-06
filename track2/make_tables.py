@@ -259,7 +259,10 @@ def main(argv=None) -> int:
         chunks.append("\n## Table L3: 门控 BA 消融\n")
         chunks.append("`ratio_base` = ATE / ATE(同 backbone、同场景 none)；> 5 标记 collapse。"
                       "`runtime_s` 是 BA refine 优化耗时（不含评测）；`peak_vram_gb=0` 表示 CPU 路径。"
-                      "GT 只在评测端出现（`gt_used_in_optimizer=False`）。\n")
+                      "GT 只在评测端出现（`gt_used_in_optimizer=False`）。"
+                      "注意 `g_kept=0` 表示门控（`tau_g` 硬筛）把该场景的 pair 全部剔除，"
+                      "此时 gated 变体只余先验项、退化为 no-op，`ratio_base=1.0` 是「没动过」，"
+                      "不能读成「BA 无害」；这类行需与同场景 `uncond` 一并看。\n")
         out = summarize_l3(l3)
         chunks.append(md_table(L3_COLS, sorted(
             out, key=lambda r: (str(r.get("base_method")), str(r.get("dataset")),
