@@ -258,6 +258,29 @@ class VGGTOmegaRunner(VGGTRunner):
     hf_id = "facebook/VGGT-Omega"
     out_keys = ("pose_enc", "depth", "world_points", "world_points_conf")
 
+    @staticmethod
+    def _backproject_depth(depth, K, poses_c2w):
+        """depth:(N,H,W) K:(N,3,3) poses_c2w:(N,4,4) -> world_points:(N,H,W,3)"""
+        N, H, W = depth.shape
+        ys, xs = np.meshgrid(np.arange(H, dtype=np.float32),
+                             np.arange(W, dtype=np.float32), indexing="ij")
+        world = np.zeros((N, H, W, 3), dtype=np.float32)
+        for i in range(N):
+            fx, fy = float(K[i, 0, 0]), float(K[i, 1, 1])
+            cx, cy = float(K[i, 0, 2]), float(K[i, 1, 2])
+            d = depth[i].astype(np.float32)
+            valid = np.isfinite(d) & (d > 1e-6)
+            x_cam = (xs - cx) * d / fx
+            y_cam = (ys - cy) * d / fy
+            z_cam = d
+            P_cam = np.stack([x_cam, y_cam, z_cam], axis=-1)  # (H,W,3)
+            R = poses_c2w[i, :3, :3].astype(np.float32)
+            t = poses_c2w[i, :3, 3].astype(np.float32)
+            P_world = P_cam @ R.T + t
+            P_world[~valid] = np.nan
+            world[i] = P_world
+        return world
+
     def _load_model(self, cfg):
         import torch
         repo = Path(cfg["repos"]["vggt_omega"]).expanduser()
@@ -300,6 +323,86 @@ class VGGTOmegaRunner(VGGTRunner):
             except Exception:
                 continue
         raise RuntimeError("vggt_omega: load_and_preprocess_images not found in repo")
+
+    def run(self, scene_dir: Path, cfg: dict) -> tuple[np.ndarray, dict]:
+        """VGGT-Ω 不输出 world_points / world_points_conf，
+        这里用 depth + pose_enc + intrinsics 反投影补齐，供 run_l3 BA 使用。"""
+        repo = Path(cfg["repos"]["vggt_omega"]).expanduser()
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        import torch
+        from importlib import import_module
+        # VGGT-Ω 用 encoding_to_camera；VGGT 用 pose_encoding_to_extri_intri；返回值一致
+        try:
+            pose_mod = import_module("vggt_omega.utils.pose_enc")
+            pose_decode = pose_mod.encoding_to_camera
+        except (ImportError, AttributeError):
+            pose_mod = import_module("vggt.utils.pose_enc")
+            pose_decode = pose_mod.pose_encoding_to_extri_intri
+
+        frames = scene_frames(scene_dir)[: cfg["max_frames"] or None]
+        model, torch = self._load_model(cfg)
+        images = self._preprocess(cfg, frames)
+        if cfg["max_frames"]:
+            images = images[: cfg["max_frames"]]
+        images = images.to(cfg["device"])
+        dtype = getattr(torch, cfg["dtype"])
+        torch.cuda.reset_peak_memory_stats() if torch.cuda.is_available() else None
+        t0 = time.time()
+        with torch.no_grad(), torch.autocast("cuda", dtype=dtype, enabled=torch.cuda.is_available()):
+            preds = model(images)
+        torch.cuda.synchronize() if torch.cuda.is_available() else None
+        runtime = time.time() - t0
+
+        H, W = images.shape[-2:]
+        ext, intr = pose_decode(preds["pose_enc"], (H, W))
+        ext = ext.squeeze(0).float().cpu().numpy()          # (N,3,4) w2c
+        poses = w2c_34_to_c2w(ext)
+        intr_np = intr.squeeze(0).float().cpu().numpy()     # (N,3,3) or (N,4)
+        if intr_np.ndim == 2 and intr_np.shape[1] == 4:
+            # (fx, fy, cx, cy) -> (N,3,3)
+            K = np.zeros((len(intr_np), 3, 3), dtype=np.float64)
+            K[:, 0, 0] = intr_np[:, 0]
+            K[:, 1, 1] = intr_np[:, 1]
+            K[:, 0, 2] = intr_np[:, 2]
+            K[:, 1, 2] = intr_np[:, 3]
+            K[:, 2, 2] = 1.0
+        else:
+            K = intr_np
+
+        # depth: (N,H,W) or (N,H,W,1)
+        depth_t = preds.get("depth")
+        if depth_t is None:
+            raise RuntimeError("vggt_omega: model output missing 'depth'")
+        depth = depth_t.squeeze(0).float().cpu().numpy()
+        if depth.ndim == 4:
+            depth = depth[..., 0]
+        depth = depth.astype(np.float32)
+
+        world_points = self._backproject_depth(depth, K, poses)  # (N,H,W,3)
+
+        # world_points_conf: 用 depth_conf 代理；若没有则用 depth>0 的二值
+        conf_t = preds.get("depth_conf")
+        if conf_t is not None:
+            conf = conf_t.squeeze(0).float().cpu().numpy()
+            if conf.ndim == 4:
+                conf = conf[..., 0]
+            conf = conf.astype(np.float32)
+        else:
+            conf = (depth > 1e-6).astype(np.float32)
+
+        info = {"runtime_s": runtime, "peak_vram_gb": gpu_peak_gb(),
+                "frame_ids": list(range(len(frames))), "n_registered": len(frames),
+                "n_input": len(frames), "registration_rate": 1.0,
+                "input_res": [int(H), int(W)], "dtype": cfg["dtype"],
+                "intrinsics": K.tolist(),
+                "omega_note": "world_points backprojected from depth+pose; world_points_conf=depth_conf"}
+        raw = {"pose_enc": preds["pose_enc"].squeeze(0).to(torch.float16).cpu().numpy(),
+               "depth": depth.astype(np.float16),
+               "world_points": world_points.astype(np.float16),
+               "world_points_conf": conf.astype(np.float16)}
+        info["_raw"] = raw
+        return poses, info
 
 
 def _resolve(repo: Path, module: str, attr: str):
@@ -374,6 +477,8 @@ def load_config(path: Path | None) -> dict:
                 cfg[f"{name}_ckpt"] = spec["ckpt"]
                 if name == "vggt_omega":
                     cfg["omega_ckpt_id"] = spec["ckpt"]
+                    if spec.get("local_ckpt"):
+                        cfg["omega_ckpt"] = spec["local_ckpt"]
         cfg["l1_datasets"] = raw.get("datasets") or {}
         cfg["method_specs"] = methods
         cfg.update({k: v for k, v in raw.items() if k not in {"datasets", "methods"}})

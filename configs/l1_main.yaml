@@ -37,7 +37,8 @@ methods:
   glomap:      { backend: glomap,  bin: glomap,  note: "全局 SfM，用来排除“挑了个慢方法当靶子”" }
   vggt:        { backend: vggt,    ckpt: "facebook/VGGT-1B",        hf: true }
   vggt_omega:  { backend: vggt_omega, ckpt: "facebook/VGGT-Omega",  hf: true,
-                 note: "官方 2026-09-18 的 reproduce ckpt 为准" }
+                 local_ckpt: "/data/AI206/ai206group3/weights/VGGT-Omega/vggt_omega_1b_416_reproduce.pt",
+                 note: "官方 2026-09-18 的 reproduce ckpt 为准；HF gated 403，用本地 ModelScope 下载副本" }
   dust3r:      { backend: dust3r,  ckpt: "naver/DUSt3R_ViTLarge_BaseDecoder_512_dpt", hf: true }
   spann3r:     { backend: spann3r, ckpt: "HenJ03/Spann3R", hf: true }
   cut3r:       { backend: cut3r,   ckpt: "wzx/CRoC", hf: true }
