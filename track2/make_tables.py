@@ -21,8 +21,9 @@ from pathlib import Path
 POSE_COLS = ["method", "dataset", "scene", "n_frames", "align", "ate", "rpe_t", "rpe_r",
              "auc5", "auc15", "auc30", "runtime_s", "peak_vram_gb"]
 GEO_COLS = ["method", "dataset", "scene", "cd_acc", "cd_comp", "cd_overall", "runtime_s"]
-L3_COLS = ["method", "dataset", "scene", "n_frames", "align", "ate", "rpe_t", "rpe_r",
-           "auc30", "base_ate", "ratio_base", "g_mean", "g_kept", "collapse"]
+L3_COLS = ["base_method", "method", "dataset", "scene", "n_frames", "align", "ate", "rpe_t",
+           "rpe_r", "auc30", "base_ate", "ratio_base", "g_mean", "g_kept", "collapse",
+           "runtime_s", "peak_vram_gb"]
 
 # 协议 v2：align 不同 = 统计对象不同，绝不同表混排（docs/CHANGELOG_protocol.md）
 PRIMARY_ALIGN = "sim3"
@@ -91,21 +92,52 @@ def classify(r: dict) -> str:
 
 
 def dedupe(rows: list[dict], tag: str) -> list[dict]:
-    """同一 (method,dataset,scene,n_frames,align) 只留一条；runtime 有值的优先。"""
+    """去掉同一实验的重复记录；L3 需按 backbone 隔离并保留最新有效运行。"""
     best: dict[tuple, dict] = {}
     dropped = 0
     for r in rows:
         k = (r.get("method"),) + key(r)
+        if tag == "l3":
+            ex = r.get("extra") or {}
+            k += (ex.get("base_method"), ex.get("variant"))
         cur = best.get(k)
         if cur is None:
             best[k] = r
             continue
         dropped += 1
-        if cur.get("runtime_s") is None and r.get("runtime_s") is not None:
+        if tag == "l3":
+            if r.get("runtime_s") is not None or cur.get("runtime_s") is None:
+                best[k] = r
+        elif cur.get("runtime_s") is None and r.get("runtime_s") is not None:
             best[k] = r
     if dropped:
         print(f"[dedupe] {tag}: dropped {dropped} duplicate row(s)")
     return list(best.values())
+
+
+def summarize_l3(rows: list[dict]) -> list[dict]:
+    """Attach same-backbone baseline ratios and derive collapse from the protocol threshold."""
+    baselines = {}
+    for r in rows:
+        ex = r.get("extra") or {}
+        if ex.get("variant") == "none" and r.get("ate") is not None:
+            baselines[(ex.get("base_method"),) + key(r)] = r["ate"]
+
+    out = []
+    for r in rows:
+        ex = r.get("extra") or {}
+        base_key = (ex.get("base_method"),) + key(r)
+        base = baselines.get(base_key, ex.get("base_ate"))
+        ate = r.get("ate")
+        ratio = ate / base if base is not None and base > 0 and ate is not None else None
+        out.append({**r,
+                    "base_method": ex.get("base_method"),
+                    "base_ate": base,
+                    "ratio_base": ratio,
+                    "g_mean": ex.get("g_mean"),
+                    "g_kept": ex.get("g_kept"),
+                    "collapse": "**COLLAPSE**" if ratio is not None and ratio > 5.0 else ""})
+    return out
 
 
 def main(argv=None) -> int:
@@ -225,19 +257,16 @@ def main(argv=None) -> int:
     l3 = fam["l3"]
     if l3:
         chunks.append("\n## Table L3: 门控 BA 消融\n")
-        chunks.append("`ratio_base` = ATE / ATE(同场景 none)；> 5 判 collapse（协议硬规则，`uncond` 是必报负结果）。"
-                      "所有变体的优化器输入只有网络输出，GT 只在评测端出现（`gt_used_in_optimizer=False`）。\n")
-        out = []
-        for r in l3:
-            ex = r.get("extra") or {}
-            base = ex.get("base_ate")
-            out.append({**r,
-                        "base_ate": base,
-                        "ratio_base": (r["ate"] / base) if (base and r.get("ate")) else None,
-                        "g_mean": ex.get("g_mean"), "g_kept": ex.get("g_kept"),
-                        "collapse": "**COLLAPSE**" if ex.get("collapse") else ""})
+        chunks.append("`ratio_base` = ATE / ATE(同 backbone、同场景 none)；> 5 标记 collapse。"
+                      "`runtime_s` 是 BA refine 优化耗时（不含评测）；`peak_vram_gb=0` 表示 CPU 路径。"
+                      "GT 只在评测端出现（`gt_used_in_optimizer=False`）。"
+                      "注意 `g_kept=0` 表示门控（`tau_g` 硬筛）把该场景的 pair 全部剔除，"
+                      "此时 gated 变体只余先验项、退化为 no-op，`ratio_base=1.0` 是「没动过」，"
+                      "不能读成「BA 无害」；这类行需与同场景 `uncond` 一并看。\n")
+        out = summarize_l3(l3)
         chunks.append(md_table(L3_COLS, sorted(
-            out, key=lambda r: (str(r.get("dataset")), str(r.get("scene")), str(r.get("method"))))))
+            out, key=lambda r: (str(r.get("base_method")), str(r.get("dataset")),
+                                str(r.get("scene")), str(r.get("method"))))))
 
     if geo:
         chunks.append("\n## Table: geometry (DTU protocol)\n")

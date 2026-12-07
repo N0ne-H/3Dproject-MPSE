@@ -10,7 +10,7 @@ import sys
 
 import numpy as np
 
-from track2 import eval_geo, eval_pose
+from track2 import eval_geo, eval_pose, make_tables
 
 
 def rot(axis, deg):
@@ -127,7 +127,42 @@ def main() -> int:
                 f"acc={g['cd_acc']:.5f}")
     ok &= check("fscore@2cm == 1.0", abs(g["fscore@0.02"] - 1.0) < 1e-9, f"{g['fscore@0.02']:.6f}")
     # 均匀点云里偶发近邻 (<2mm) 会带来千分级的假阳性，所以只要求接近 0
-    ok &= check("fscore@2mm ~= 0", g["fscore@0.002"] < 1e-2, f"{g['fscore@0.002']:.6f}")
+    ok &= check("fscore@2mm ~= 0", g["fscore@0.002"] < 1e-2, f"fscore={g['fscore@0.002']:.6f}")
+
+    # 7) L3 aggregation must isolate backbones and derive collapse from each baseline.
+    l3_fixture = [
+        {"method": "vggt_ba_none", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 0.1, "runtime_s": 0.0,
+         "extra": {"base_method": "vggt", "variant": "none"}},
+        {"method": "vggt_ba_none", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 0.2, "runtime_s": 0.0,
+         "extra": {"base_method": "vggt_omega", "variant": "none"}},
+        {"method": "vggt_ba_uncond", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 0.7, "runtime_s": 1.0,
+         "extra": {"base_method": "vggt", "variant": "uncond",
+                   "base_ate": None, "collapse": False}},
+        {"method": "vggt_ba_uncond", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 0.8, "runtime_s": 2.0,
+         "extra": {"base_method": "vggt", "variant": "uncond",
+                   "base_ate": None, "collapse": False}},
+        {"method": "vggt_ba_uncond", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 1.2, "runtime_s": 1.0,
+         "extra": {"base_method": "vggt_omega", "variant": "uncond",
+                   "base_ate": None, "collapse": False}},
+    ]
+    l3_unique = make_tables.dedupe(l3_fixture, "l3")
+    l3_summary = make_tables.summarize_l3(l3_unique)
+    l3_summary_by_base = {
+        (r["extra"]["base_method"], r["extra"]["variant"]): r for r in l3_summary
+    }
+    ok &= check("L3 dedupe isolates backbones and picks latest timed row",
+                len(l3_unique) == 4
+                and l3_summary_by_base[("vggt", "uncond")]["ate"] == 0.8)
+    ok &= check("L3 collapse uses matching backbone baseline",
+                abs(l3_summary_by_base[("vggt", "uncond")]["ratio_base"] - 8.0) < 1e-12
+                and abs(l3_summary_by_base[("vggt_omega", "uncond")]["ratio_base"] - 6.0) < 1e-12
+                and l3_summary_by_base[("vggt", "uncond")]["collapse"] == "**COLLAPSE**"
+                and l3_summary_by_base[("vggt_omega", "uncond")]["collapse"] == "**COLLAPSE**")
 
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1

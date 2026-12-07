@@ -254,3 +254,149 @@
 ### 证据
 
 `results/l3_ablation.jsonl`、`results/l2_calibration.jsonl`、`docs/tables.md` 的 `Table L3`（含 `ratio_base` 与 COLLAPSE 标记）、`configs/gate_thresholds.yaml`。
+
+---
+
+## 2026-12-06 20:40 · 修门控 + 接入 VGGT-Ω + 补全 L1/L3 全场景（本次）
+
+> 本次会话做了 5 个提交，完成 2026-12-04「下一步」里的第 2 项（门控硬筛方向），
+> 并把两个 backbone（VGGT / VGGT-Ω）的 L1、L3 全场景结果补齐。
+
+| commit | 内容 |
+|---|---|
+| `2b1fcc6` | VGGT-Ω 适配器：改用本地权重 + `world_points` 反投影 + Ω 位姿解码 |
+| `43fc30c` | 修门控方向：`w_overlap` 取反、`tau_g` 0.5 → 0.99 |
+| `c599bf5` | L3 补记 `runtime_s` / `peak_vram_gb`（此前硬编码为 `None`） |
+| `cb38795` | `run_l3 --variant` 支持逗号分隔，可只跑表格需要的变体子集 |
+| `1bd0241` | L1 全场景（COLMAP/VGGT-Ω）+ L3 全量结果 + `docs/tables.md` + 4 张图 |
+
+### 做了什么 / 为什么
+
+1. **VGGT-Ω 适配器（`2b1fcc6`）**：此前 Ω 只在 README 里"能跑"，`run_l1.py` 走 HF id 且
+   Ω 的 `pose_enc` 模块没有 `pose_encoding_to_extri_intri`（只有 `encoding_to_camera`），一跑就
+   `ModuleNotFoundError` / `AttributeError`。
+   - 改法：新增 `local_ckpt` 字段指向 `weights/VGGT-Omega/vggt_omega_1b_416_reproduce.pt`；
+     位姿解码优先 `vggt_omega.utils.pose_enc.encoding_to_camera`、失败回退 VGGT；
+     Ω 输出没有 `world_points`，故用 `depth + pose + K` 反投影（`_backproject_depth()`），
+     并把 `depth_conf` 当 `world_points_conf`。chess 冒烟：ATE(sim3)=0.0422 ≈ VGGT 0.0435，`raw.npz` 四键齐全。
+
+2. **门控方向修错（`43fc30c`）**：2026-12-04 的结论是"门控没起作用、`g_kept=1.0`"。
+   根因是 `configs/gate_thresholds.yaml` 里 **`w_overlap` 符号反了**：dev 场景上 overlap 与
+   pair 误差**正相关**（近重复帧误差大），正权重等于把坏 pair 权重抬高、好 pair 压低；
+   且 `bias=2.25` 使平均 pair 的门控值 ≈ 0.905，`tau_g=0.5` 根本筛不掉任何一对。
+   - 改法：`w_overlap` `0.9335 → -0.9335`（取反）；`tau_g` `0.5 → 0.99`。
+   - chess 验证：`gated` 的 `g_mean` 0.97 → 0.57（门控开始真正剔除），`gated_cauchy` ATE 0.0437 ≈ 基线 0.0435。
+
+3. **L3 成本补全（`c599bf5`）**：`run_l3.py` 把 `runtime_s` / `peak_vram_gb` 硬编码成 `None`，
+   导致"全局 BA"行的成本列全空。改法：用 `time.time()` 包 `refine()`，逐变体记耗时；L3 全 CPU，`peak_vram_gb` 记 0。
+
+4. **多变体子集跑（`cb38795`）**：全量 7 变体太慢（单场景数十分钟）。改 `--variant` 支持
+   `none,uncond,gated_cauchy` 逗号子集，把一次实验压到表格真正需要的 3 个变体。
+
+5. **全场景重跑 + 造表（`1bd0241`）**：COLMAP 7 场景 + TUM 4 场景；VGGT-Ω 同上；
+   L3 用修复后的门控在 VGGT / Ω 两个 backbone 上各跑 `none / uncond / gated_cauchy` × 11 场景。
+
+### 数据说了什么（本次全场景，11 场景中位数，align=sim3）
+
+**L1 位姿主表**：
+
+| 方法 | median ATE |
+|---|---|
+| COLMAP | 0.0342 |
+| VGGT | 0.0273 |
+| VGGT-Ω | 0.0276 |
+
+**L3 门控 BA 消融**：
+
+| 变体 | VGGT | VGGT-Ω |
+|---|---|---|
+| `none`（基线） | 0.0273 | 0.0276 |
+| `uncond`（无条件 BA） | 0.1846（6.8×，逐场景 1.6–21×） | 0.1699（6.2×，逐场景 1.3–35×） |
+| `gated_cauchy`（门控+鲁棒核） | 0.0273 | 0.0277 |
+
+- **负结果仍然成立、且更硬**：无条件 BA 在两个 backbone 上系统性 collapse（多数场景 ratio > 5）。
+- **门控现在被验证是"起作用"的**：`g_mean` 从旧版的 0.70–0.96 降到 0.25–0.28，`g_kept` < 1（不再是一对不筛）。
+  但 `gated`（软权重、线性损失）依旧退化，只有 `gated_cauchy` ≈ 基线 —— 与 2026-12-04 的判断一致：
+  问题在 BA 的残差/损失，门控本身修好后也不能把"有害的 BA"变成"有益的 BA"。
+- **Ω 作为第二个 backbone 复现了同一结论**，排除"只是 VGGT 的锅"。
+
+### 证据
+
+- `results/7scenes_pose.jsonl`（27→48 行，补 se3 诊断口径）、`results/tum_rgbd_pose.jsonl`（24→36 行）；
+- `results/l3_ablation.jsonl`（159 行；其中 69 行为本次带 `runtime_s` 的新记录）；
+- `docs/tables.md`（290 条记录）、`docs/figs/fig1..4`（重生成）；
+- 逐场景 ratio 与 `g_mean` 见 `Table L3`。
+- 远端运行日志：`runs/l3_vggt_{uncond,cauchy}.log`、`runs/l3_omega_{uncond,cauchy}.log`、`runs/colmap_7scenes.log`、`runs/colmap_desk.log`、`runs/omega_*.log`。
+
+### 回滚
+
+- 门控：`git revert 43fc30c`（但会重新引入"门控不筛"的旧状态）。
+- 结果：`results/*.jsonl` 只追加，回滚需按 commit 粒度 `git revert 1bd0241`（会一并撤掉表/图）。
+- Ω 适配：`git revert 2b1fcc6`（Ω 行随之失效）。
+
+---
+
+## 2026-12-06 22:10 · 修 L3 汇总口径 + 门控修复后的全消融重跑（本次）
+
+> 起因：复核 2026-12-06 20:40 那批 L3 结果时发现 4 个验收问题——表里 VGGT 与 VGGT-Ω
+> 同名变体互相覆盖、单独跑 `uncond` 记不到同场景基线、门控修好后只重跑了核心变体、
+> 以及成本列口径没写清。本次一并修掉，并把门控消融在新门控参数下补齐。
+
+| commit | 内容 |
+|---|---|
+| `9638751` | 修 L3 汇总：按 backbone 隔离去重、单变体运行也记基线、collapse 用各自 none 算 |
+
+### 做了什么 / 为什么
+
+1. **backbone 互相覆盖（表格）**：`make_tables.dedupe()` 对 L3 只用 `(method, dataset, scene, n_frames, align)`
+   做 key，而 VGGT 与 Ω 的变体记录 `method` 同名（都是 `vggt_ba_gated` 等），于是后者把前者覆盖掉，
+   旧 Ω 的 33 条核心结果直接从表里消失（159 行只出 77 行）。
+   - 改法：L3 的 key 追加 `(extra.base_method, extra.variant)`；`L3_COLS` 增加 `base_method` 列，
+     表里能直接看出是哪条 backbone。
+2. **单变体运行记不到基线**：原先 `base_ate` 只有同一次运行包含 `none` 时才写，`--variant uncond,gated`
+   这种子集跑出来的行 `base_ate`/`collapse` 全空。
+   - 改法：`run_l3.py` 每个场景先评测**原始预测位姿**得到 `base_ate`，`none` 变体复用它，
+     其余变体一律用它算 `collapse = ate > 5.0 * base_ate`；`make_tables.summarize_l3()` 再按
+     `(base_method, dataset, scene, n_frames, align)` 回查 `none` 行兜底，历史行也能补上比率。
+3. **门控消融没在新参数下重评**：`43fc30c` 改了门控（`w_overlap` 取反、`tau_g` 0.5→0.99）后只重跑了
+   `none / uncond / gated_cauchy`，`gated / gated_conf / gated_scale / gated_init_b` 还是旧门控下的数。
+   - 改法：两个 backbone 各补跑这 4 个变体 × 11 场景（只读旧预测 `raw.npz`，不重推理），
+     结果 append 到 `results/l3_ablation.jsonl`；脚本以临时副本 `/tmp/track2_run_l3_fixed.py`
+     在远端执行，**没有覆盖**远端脏工作区里的 runner。
+4. **成本列口径**：在 `Table L3` 表注写明 `runtime_s` 是 `refine()` 的 BA 优化耗时（不含数据读取与评测），
+   `peak_vram_gb=0` 表示 L3 走 CPU 路径；并新增一条 `g_kept=0` 的读法说明（见下）。
+5. **图的骨干混淆**：`fig_l3_ablation()` 现在先按 L3 key 去重，再按 `base_method` 分面，
+   每个面板用**自己 backbone 的 none** 当基线；此前 VGGT 与 Ω 混在一面里比。
+
+### 数据说了什么（154 行 = 2 backbone × 7 变体 × 11 场景，align=sim3，去重后）
+
+| 变体 | VGGT 中位 ratio | VGGT collapse | Ω 中位 ratio | Ω collapse |
+|---|---|---|---|---|
+| `uncond` | 6.89× | 8/11 | 7.56× | 8/11 |
+| `gated` | 2.16× | 3/11 | 2.57× | 3/11 |
+| `gated_conf` | 1.71× | 2/11 | 2.53× | 3/11 |
+| `gated_scale` | 1.96× | 3/11 | 2.91× | 3/11 |
+| `gated_init_b` | 2.84× | 4/11 | 3.20× | 4/11 |
+| `gated_cauchy` | 1.000× | 0/11 | 1.000× | 0/11 |
+
+- 共 41 行标记 collapse。**负结果更硬**：无条件 BA 在两个 backbone 上都系统性崩（中位 7× 上下）。
+- 门控确实在筛（`g_kept` < 1），但软权重 + 线性损失的 `gated` 系列仍然普遍退化，
+  只有 `gated_cauchy`（加鲁棒核）≈ 基线——结论仍是"问题在 BA 的残差/损失，不在门控开关"。
+- **新发现的 caveat（已写进表注）**：TUM 的 `freiburg2_xyz` 与 `freiburg3_long_office_household`
+  上，`tau_g=0.99` 把该场景 pair **全部**筛掉（`g_kept=0`），gated 变体只剩先验项、BA 空转，
+  所以 `ratio_base=1.0000` 是"没动过"，**不能**读成"BA 无害"。这两个场景上 5 个 gated 变体各记 1 行，
+  每 backbone 10 行、合计 20 行（`Table L3` 里 `g_kept=0.0000` 的那些）。
+
+### 证据
+
+- `results/l3_ablation.jsonl`（159 → 249 行；远端与本地前 159 行 SHA256 一致，纯追加）；
+- `docs/tables.md`（290 → 380 条记录；`Table L3` 154 行，vggt 77 + vggt_omega 77）；
+- `docs/figs/fig1..4`（重生成；fig1 改为双面板）；
+- `track2/selftest.py` 新增合成 L3 fixture（骨干隔离去重 + 各自基线 collapse 两个反例）；
+- 远端日志 `runs/l3_vggt_gate_fixed.log`（12 处 collapse）、`runs/l3_omega_gate_fixed.log`（13 处），无 `[fail]`。
+
+### 回滚
+
+- 汇总口径：`git revert 9638751`。
+- 结果：`results/*.jsonl` 只追加，回滚按 commit 粒度（本次会一并撤掉表/图）。
+- 门控参数本身未回滚（本次没有改 `configs/gate_thresholds.yaml`；远端那份仍是未提交状态，未动）。
