@@ -28,6 +28,9 @@ L3_COLS = ["base_method", "method", "dataset", "scene", "n_frames", "align", "at
 # 协议 v2：align 不同 = 统计对象不同，绝不同表混排（docs/CHANGELOG_protocol.md）
 PRIMARY_ALIGN = "sim3"
 
+# dev-only 原型变体：只为验证方向，不进报告表（见 AGENTS.md §4）
+PROTOTYPE_VARIANTS = {"gated_p3d"}
+
 # 协议里的基线方法白名单（顺序即报告里的呈现顺序）
 L1_METHODS = ["colmap", "glomap", "vggsfm", "vggt", "vggt_omega", "dust3r", "spann3r",
               "cut3r", "fast3r", "hloc_roma"]
@@ -70,6 +73,13 @@ def md_table(cols: list[str], rows: list[dict]) -> str:
 def key(r: dict):
     return (r.get("dataset") or "-", r.get("scene") or "-", r.get("n_frames") or 0,
             r.get("align") or "-")
+
+
+def drop_prototypes(rows: list[dict]) -> tuple[list[dict], int]:
+    """剔除 dev-only 原型变体记录；返回 (保留行, 剔除数)。"""
+    kept = [r for r in rows
+            if (r.get("extra") or {}).get("variant") not in PROTOTYPE_VARIANTS]
+    return kept, len(rows) - len(kept)
 
 
 def classify(r: dict) -> str:
@@ -151,6 +161,10 @@ def main(argv=None) -> int:
     if not rows:
         raise SystemExit(f"no jsonl under {args.results}")
 
+    n_proto = sum(1 for r in rows
+                  if (r.get("extra") or {}).get("variant") in PROTOTYPE_VARIANTS)
+    rows, _ = drop_prototypes(rows)
+
     fam: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         fam[classify(r)].append(r)
@@ -165,6 +179,9 @@ def main(argv=None) -> int:
               "| 实验族 | 行数 |", "|---|---|"]
     for k in sorted(fam):
         chunks.append(f"| {k} | {len(fam[k])} |")
+    if n_proto:
+        chunks.append(f"\n（已排除 {n_proto} 条 dev-only 原型记录："
+                      f"{sorted(PROTOTYPE_VARIANTS)}，不进报告）")
     chunks.append("")
 
     # ---------------------------------------------------------------- L1 主表

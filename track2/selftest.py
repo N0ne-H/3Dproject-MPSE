@@ -10,7 +10,7 @@ import sys
 
 import numpy as np
 
-from track2 import eval_geo, eval_pose, make_tables
+from track2 import eval_geo, eval_pose, make_tables, run_l3
 
 
 def rot(axis, deg):
@@ -163,6 +163,73 @@ def main() -> int:
                 and abs(l3_summary_by_base[("vggt_omega", "uncond")]["ratio_base"] - 6.0) < 1e-12
                 and l3_summary_by_base[("vggt", "uncond")]["collapse"] == "**COLLAPSE**"
                 and l3_summary_by_base[("vggt_omega", "uncond")]["collapse"] == "**COLLAPSE**")
+    proto_fixture = l3_fixture + [
+        {"method": "vggt_ba_gated_p3d", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 0.05, "runtime_s": 1.0,
+         "extra": {"base_method": "vggt", "variant": "gated_p3d"}},
+    ]
+    kept, n_proto = make_tables.drop_prototypes(proto_fixture)
+    ok &= check("make_tables excludes dev-only prototype variants",
+                n_proto == 1 and all(r["extra"].get("variant") != "gated_p3d" for r in kept),
+                f"kept={len(kept)} dropped={n_proto}")
+
+    # ---- 原型变体 gated_p3d：3D 点图重投影残差的方向性验证
+    def _pose(R, t):
+        T = np.eye(4)
+        T[:3, :3] = R
+        T[:3, 3] = t
+        return T
+
+    def _plane_frame(P, K, h, w, plane_z=2.0):
+        """解析渲染：平面 z=plane_z 在相机 P 下的 depth + 世界点图。"""
+        vs, us = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+        uv = np.stack([us.ravel(), vs.ravel()], 1).astype(np.float64)
+        rays = np.stack([(uv[:, 0] - K[0, 2]) / K[0, 0],
+                         (uv[:, 1] - K[1, 2]) / K[1, 1],
+                         np.ones(len(uv))], 1)
+        dw = rays @ P[:3, :3].T
+        O = P[:3, 3]
+        tau = (plane_z - O[2]) / dw[:, 2]
+        X = O[None, :] + tau[:, None] * dw
+        return tau.reshape(h, w).astype(np.float64), X.reshape(h, w, 3).astype(np.float64)
+
+    hh = ww = 48
+    K = np.array([[60.0, 0, (ww - 1) / 2], [0, 60.0, (hh - 1) / 2], [0, 0, 1.0]])
+    P_gt = np.stack([_pose(np.eye(3), np.zeros(3)),
+                     _pose(rot("y", 6.0), np.array([0.25, 0.03, 0.0])),
+                     _pose(rot("y", 12.0), np.array([0.50, -0.02, 0.05]))])
+    depth_gt, pts_gt = [], []
+    for P in P_gt:
+        d, p = _plane_frame(P, K, hh, ww)
+        depth_gt.append(d)
+        pts_gt.append(p)
+    depth_gt = np.stack(depth_gt)
+    pts_gt = np.stack(pts_gt)
+    conf = np.ones_like(depth_gt)
+    Kf = np.stack([K, K, K])          # refine_p3d 按帧取 K：(N,3,3)
+
+    P_init = P_gt.copy()
+    rng2 = np.random.default_rng(11)
+    for f in (1, 2):
+        dpert = np.concatenate([0.04 * rng2.standard_normal(3), 0.03 * rng2.standard_normal(3)])
+        P_init[f] = run_l3.exp_se3(dpert[:3], dpert[3:]) @ P_gt[f]
+    cfg_p3d = {"stride_cap": 10, "max_pairs": 120, "pixels_per_pair": 400,
+               "feature_stride": 8, "prior_weight": 0.0, "max_nfev": 80,
+               "align": "se3", "seed": 0}
+    e_before = eval_pose.evaluate(P_init, P_gt, align="se3")["ate"]
+    P_out, _ = run_l3.refine_p3d(P_init, Kf, pts_gt, depth_gt, conf,
+                                 {"enabled": False}, cfg_p3d, seed=0)
+    e_after = eval_pose.evaluate(P_out, P_gt, align="se3")["ate"]
+    ok &= check("gated_p3d recovers perturbed pose on consistent 3D pointmaps",
+                e_after < 0.5 * e_before,
+                f"ate_sim3 {e_before:.4f} -> {e_after:.4f}")
+
+    P_bad, _ = run_l3.refine_p3d(P_init, Kf, np.zeros_like(pts_gt), depth_gt, conf,
+                                 {"enabled": False}, cfg_p3d, seed=0)
+    e_bad = eval_pose.evaluate(P_bad, P_gt, align="se3")["ate"]
+    ok &= check("gated_p3d does not 'improve' garbage pointmaps (negative)",
+                e_bad >= e_after,
+                f"good {e_after:.4f} vs garbage {e_bad:.4f}")
 
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1

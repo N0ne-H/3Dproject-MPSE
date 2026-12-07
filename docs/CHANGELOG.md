@@ -400,3 +400,53 @@
 - 汇总口径：`git revert 9638751`。
 - 结果：`results/*.jsonl` 只追加，回滚按 commit 粒度（本次会一并撤掉表/图）。
 - 门控参数本身未回滚（本次没有改 `configs/gate_thresholds.yaml`；远端那份仍是未提交状态，未动）。
+
+---
+
+## 2026-12-07 · 原型验证：把数据项换成 3D 点图重投影残差（`gated_p3d`，dev-only）
+
+> 起因：上一轮结论是"问题在 BA 的残差/损失"。为确证根因，先做一个**单变量**原型：
+> 门控 + Cauchy 与 `gated_cauchy` 完全相同，**只把数据项从标量深度换成 3D 点图重投影残差**，
+> 在协议 dev 场景上验证方向（不改协议、不进报告）。
+
+### 做了什么
+
+- `run_l3.py` 新增 `refine_p3d()` 与变体 `gated_p3d`（`vggt_ba_gated_p3d`）。残差改为世界系 3 维：
+  `X_i = P_i·(K_i⁻¹uv · depth_i)`（依赖 P_i）→ 投到 j 帧 → 与 j 帧点图 `pts[j]` 在投影像素的值相减，
+  再按中位深度归一化。相比标量深度，多了横向 (u,v) 约束、且同时约束 P_i 与 P_j。
+- `make_tables.py` 新增 `PROTOTYPE_VARIANTS = {"gated_p3d"}` 与 `drop_prototypes()`，
+  把 dev-only 原型行排除出报告表（`fig_l3_ablation` 走 `L3_ORDER`，本就已排除）。
+- 运行方式：远端用**隔离包目录** `/tmp/p3d_pkg`（复制脏工作区的 `track2/` 包后覆盖 `run_l3.py`）
+  + 隔离 root `/tmp/p3d_root`（symlink predictions/data/configs）。**没有覆盖远端脏工作区**。
+
+### 数据说了什么（dev：7scenes/chess，vggt；align=sim3）
+
+| 变体 | ate | auc30 | 备注 |
+|---|---|---|---|
+| `none`（基线） | 0.04352 | 0.8853 | — |
+| `gated_cauchy` | 0.04366 | 0.8852 | 门控+Cauchy，≈基线 |
+| `gated_p3d`（本次） | 0.04347 | 0.8855 | 3D 残差，≈基线（微优 0.1%，噪声级） |
+| `gated/gated_conf/gated_scale/gated_init_b` | 0.45–0.55 | 0.33–0.39 | 线性损失 → collapse |
+
+- **换更强的数据项不产生可见增益**：`gated_p3d` 与 `gated_cauchy`/基线在 ATE 与 AUC 上并列，
+  差异在 0.1% 量级（噪声）。desk 上 `g_kept≈2.5%`（门控几乎全筛），无信息量。
+- **崩溃的元凶是损失函数，不是残差形式**：把 `gated_p3d` 的先验关掉（`--prior-weight 0`，
+  gate 仍保留 57% pair）**不崩**（ate 0.0434）；而同样门控、线性损失的 `gated` 系列崩到 0.45+。
+  即"鲁棒核（Cauchy）"是防崩的关键，门控与残差形式都是次要的。
+- **结论**：前馈输出对自身几何已自洽，无监督 BA 在 dev 上难以带来精度提升；
+  若要正收益，下一步应动**把深度/点图当变量（landmark BA）**、IRLS/退火、更严的 pair 选择，
+  或"仅在 hold-out 上验证有效才接受更新"。
+
+### 证据
+
+- `results/l3_ablation.jsonl`（249 → 251 行；新增 2 条 `gated_p3d` dev 行，纯追加）；
+- `docs/tables.md` 重建后 `Table L3` 仍 154 行（原型已排除，仅多一行说明）；
+- 隔离实验 `/tmp/p3d_root/results/l3_ablation.jsonl`（prior=0/1 对照，远端临时目录）；
+- `track2/selftest.py` 新增 3 条：`gated_p3d` 合成场景恢复位姿（正例）、垃圾点图不改善（反例）、
+  原型排除（`drop_prototypes`）。
+
+### 回滚
+
+- 代码：`git revert <本次 commit>`（原型函数、变体、表排除一并撤掉）。
+- 结果：`results/l3_ablation.jsonl` 只追加；如需彻底移除原型行，按 commit 粒度回滚即可。
+- 远端临时目录 `/tmp/p3d_pkg`、`/tmp/p3d_root` 可直接 `rm -rf`，不影响正式数据。

@@ -325,6 +325,131 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
                "scale_range": [float(s.min()), float(s.max())] if n_scale else None}
 
 
+# ------------------------------------------------------ prototype: pointmap BA
+def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
+    """原型变体 `gated_p3d`：3D 点图重投影一致性，替换标量深度残差。
+
+    与 refine() 的门控/Cauchy/先验设置**完全一致**，唯一差别是数据项：
+      对 pair (i,j)、i 帧采样像素 uv：
+        x_i    = K_i^-1 [u,v,1] * depth_i[uv]        # i 相机系观测点
+        X_i    = P_i @ x_i                            # 变到世界系（依赖 P_i）
+        X_j    = P_j^-1 X_i                           # 变到 j 相机系（依赖 P_j）
+        uv_j   = project(K_j, X_j)
+        X_j_obs= bilinear(pts[j], uv_j)               # j 帧点图在该像素的世界坐标
+        r      = (X_i - X_j_obs) / s_ref              # 世界系 3 维残差
+    相比标量深度：多了横向 (u,v) 约束，且同时约束 P_i 与 P_j（P_i 通过 X_i 进入）。
+    """
+    from scipy import sparse
+    from scipy.optimize import least_squares
+
+    n = len(poses0)
+    H, W = depth.shape[1:]
+    rng = np.random.default_rng(seed)
+    pairs = select_pairs(n, cfg["stride_cap"], cfg["max_pairs"])
+    feats, pconfs = [], []
+    for i, j in pairs:
+        f = pair_features(i, j, poses0, K, pts, depth, conf, cfg["feature_stride"])
+        if f is None:
+            feats.append(np.array([0.0, 0.0, 180.0]))
+            pconfs.append(0.0)
+        else:
+            feats.append(f[0])
+            pconfs.append(f[1])
+    feats = np.asarray(feats)
+    pconfs = np.asarray(pconfs)
+    gvals = gate_values(gate, feats) if gate.get("enabled") else np.ones(len(pairs))
+    w_pair = np.nan_to_num(gvals, nan=0.0)
+
+    init = poses0
+    k = max(100, cfg["pixels_per_pair"])
+    uv_s = [pixel_grid(H, W, k, rng) for _ in range(n)]
+    free = list(range(1, n))                            # gauge: 固定第 0 帧
+    idx = {f: i for i, f in enumerate(free)}
+    npv = 6 * len(free)
+    prior_w = cfg["prior_weight"]
+
+    def unpack(x):
+        P = init.copy()
+        for f in free:
+            b = 6 * idx[f]
+            P[f] = exp_se3(x[b:b + 3], x[b + 3:b + 6]) @ init[f]
+        return P
+
+    active = [kk for kk in range(len(pairs)) if w_pair[kk] > 1e-6]
+    n_prior = len(free) * 6 if prior_w > 0 else 0
+    rows_pp = 3 * k                                     # 每对 3 维残差 × k 像素
+    n_rows = len(active) * rows_pp + n_prior
+
+    def residuals(x):
+        P = unpack(x)
+        out = np.zeros(n_rows)
+        row = 0
+        for kk in active:
+            i, j = pairs[kk]
+            r = np.zeros(rows_pp)
+            uv = uv_s[i]
+            di = _bilinear(depth[i], uv[:, 0], uv[:, 1])
+            good = np.isfinite(di) & (di > 1e-6)
+            if good.sum() >= 20:
+                uu, vv, zz = uv[good, 0], uv[good, 1], di[good]
+                rays = np.stack([(uu - K[i][0, 2]) / K[i][0, 0],
+                                 (vv - K[i][1, 2]) / K[i][1, 1],
+                                 np.ones_like(uu)], 1)
+                Xw = (rays * zz[:, None]) @ P[i][:3, :3].T + P[i][:3, 3]
+                Xj = (Xw - P[j][:3, 3]) @ P[j][:3, :3]
+                uvj = (K[j] @ Xj.T).T
+                uvj = uvj[:, :2] / np.maximum(uvj[:, 2:3], 1e-9)
+                inb = ((Xj[:, 2] > 1e-6) & (uvj[:, 0] >= 0) & (uvj[:, 0] < W - 1)
+                       & (uvj[:, 1] >= 0) & (uvj[:, 1] < H - 1))
+                if inb.sum() >= 20:
+                    sel = np.where(inb)[0]
+                    obs = np.stack([_bilinear(pts[j][:, :, c], uvj[sel, 0], uvj[sel, 1])
+                                    for c in range(3)], 1)
+                    s_ref = float(np.median(zz))
+                    rr = (Xw[sel] - obs) / max(s_ref, 1e-6)
+                    m = min(sel.size, rr.shape[0])
+                    rr = rr[:m] * (w_pair[kk] * np.sqrt(max(pconfs[kk], 1e-3)))
+                    r[:3 * m] = rr.reshape(-1)
+            out[row:row + rows_pp] = r
+            row += rows_pp
+        if n_prior:
+            pw = prior_w * (1.0 - min(float(np.mean(w_pair)) + 1e-6, 1.0))
+            for f in free:
+                b = 6 * idx[f]
+                out[row:row + 6] = pw * x[b:b + 6]
+                row += 6
+        return out
+
+    sp = sparse.lil_matrix((n_rows, npv))
+    row = 0
+    for kk in active:
+        i, j = pairs[kk]
+        for f in (i, j):
+            if f in idx:
+                for c in range(6):
+                    sp[row:row + rows_pp, 6 * idx[f] + c] = 1
+        row += rows_pp
+    if n_prior:
+        for f in free:
+            for c in range(6):
+                sp[row, 6 * idx[f] + c] = 1
+                row += 1
+
+    x0 = np.zeros(npv)
+    cost0 = float(np.sum(residuals(x0) ** 2))
+    sol = least_squares(residuals, x0, loss="cauchy", f_scale=0.1,
+                        jac_sparsity=sp.tocsr(), method="trf",
+                        max_nfev=cfg["max_nfev"], verbose=0)
+    P = unpack(sol.x)
+    return P, {"n_pairs": len(pairs), "g_mean": float(np.mean(gvals)),
+               "g_kept": float(np.mean(gvals > 0.5)),
+               "cost": float(sol.cost), "cost0": cost0,
+               "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
+               "residuals": int(sol.fun.size),
+               "prior_weight": prior_w, "scale_range": None,
+               "residual_mode": "pointmap3d"}
+
+
 # --------------------------------------------------------------------------- driver
 VARIANTS = {
     "none": "vggt_ba_none",
@@ -334,6 +459,7 @@ VARIANTS = {
     "gated_cauchy": "vggt_ba_gated_cauchy",
     "gated_scale": "vggt_ba_gated_scale",
     "gated_init_b": "vggt_ba_gated_init_b",
+    "gated_p3d": "vggt_ba_gated_p3d",      # 原型：3D 点图重投影残差（dev-only）
 }
 
 
@@ -378,7 +504,12 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                 mtr = baseline_metrics
             else:
                 t0 = time.time()
-                P, info = refine(poses0, K, pts, depth, conf, gate, v, cfg, seed=cfg["seed"])
+                if v == "gated_p3d":
+                    P, info = refine_p3d(poses0, K, pts, depth, conf, gate,
+                                         cfg, seed=cfg["seed"])
+                else:
+                    P, info = refine(poses0, K, pts, depth, conf, gate, v,
+                                     cfg, seed=cfg["seed"])
                 rt = time.time() - t0
                 mtr = eval_pose.evaluate(P, gt, align=cfg["align"], seed=cfg["seed"])
         except Exception as exc:
