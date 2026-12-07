@@ -1,4 +1,4 @@
-w_overlap: 0.9335456660115886
+w_overlap: -0.9335456660115886
 w_parallax: 3.272054810617905
 w_rotation: 0.7334782402849042
 mu_overlap: 0.7227545891608386
@@ -10,6 +10,6 @@ sd_rotation: 8.602643507018572
 bias: 2.2462158436749196
 calibration_split: dev_only
 labels: pair error <= 80th pct within dev scene (good=1)
-formula: sigmoid(w_overlap*z_overlap + w_parallax*z_parallax + w_rotation*z_rotation
-  + bias)
-tau_g: 0.5
+formula: sigmoid(w_overlap*z_overlap + w_parallax*z_parallax + w_rotation*z_rotation + bias)
+  w_overlap 取反：dev 场景上 overlap 与 err_mix 正相关（近重复帧误差大），正权重会放过坏 pair
+tau_g: 0.99
