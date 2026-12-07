@@ -49,7 +49,7 @@
 
 `colmap` / `glomap` / `vggt` / `vggt_omega` / `dust3r` / `spann3r` / `cut3r` / `fast3r` / `hloc_roma`；
 消融统一 `vggt_ba_uncond` / `vggt_ba_gated` / `vggt_ba_gated_conf` / `vggt_ba_gated_cauchy` / `vggt_ba_gated_scale`。
-原型（dev-only，不进报告）：`vggt_ba_gated_p3d`（3D 点图重投影残差）。
+原型（dev-only，不进报告）：`vggt_ba_gated_p3d`（3D 点图重投影残差）、`vggt_ba_gated_lm`（共享 landmark BA）。
 新名字先进本文件，再进代码。
 
 

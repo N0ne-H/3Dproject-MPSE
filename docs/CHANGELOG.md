@@ -450,3 +450,49 @@
 - 代码：`git revert <本次 commit>`（原型函数、变体、表排除一并撤掉）。
 - 结果：`results/l3_ablation.jsonl` 只追加；如需彻底移除原型行，按 commit 粒度回滚即可。
 - 远端临时目录 `/tmp/p3d_pkg`、`/tmp/p3d_root` 可直接 `rm -rf`，不影响正式数据。
+
+---
+
+## 2026-12-07 · 原型验证：共享 3D landmark 的 BA（`gated_lm`，dev-only）
+
+> 起因：上一轮 `gated_p3d` 说明"换数据项"没有增益，并指向下一步"把深度/点图当变量（landmark BA）"。
+> 本轮实现**共享路标**结构：同一 3D landmark 被多帧共同观测，pose 与点云联合优化——这是与
+> pairwise（`gated_cauchy`/`gated_p3d`）的**结构差别**。门控 + Cauchy + 先验沿用，仍只在 dev 验证。
+
+### 做了什么
+
+- `run_l3.py` 新增 `refine_lm()` 与变体 `gated_lm`（`vggt_ba_gated_lm`）。每个 anchor 帧采样
+  `lm_per_frame` 个像素生成 landmark，初值取该帧点图世界坐标；邻域 `lm_window` 帧经投影建立
+  **跨帧观测**；残差 `r = (pts[j](π(P_j⁻¹X_k)) − X_k)/s_ref · w`，其中 **X_k 与 P_j 都是变量**。
+  变量布局 `6·#free + 3·#landmark`；landmark 加弱先验 `lm_prior` 稳定条件数；鲁棒核 Cauchy `f_scale=0.1`。
+- `make_tables.py` 的 `PROTOTYPE_VARIANTS` 加入 `gated_lm`；CLI 参数 `--lm-per-frame/--lm-window/--lm-prior`。
+- `selftest.py` 新增 `gated_lm` 正例（合成一致点图恢复扰动位姿）+ 反例（垃圾点图不改善），
+  并验证跨帧观测生效（`n_observations > n_landmarks`）。
+- 运行方式：仍用隔离包 `/tmp/p3d_pkg` + 隔离 root `/tmp/p3d_root`；**未覆盖远端脏工作区**。
+
+### 数据说了什么（dev：vggt；align=sim3）
+
+| 场景 | `none`（基线） | `gated_lm` | 比值 | auc30 | landmark / obs |
+|---|---|---|---|---|---|
+| 7scenes/chess | 0.04352 | 0.04437 | 1.020 | 0.8847 | 3000 / 33960 |
+| tum_rgbd/freiburg2_desk | 0.02083 | 0.02138 | 1.027 | 0.9396 | 3000 / 14040 |
+
+- **优化确实在跑**：chess 残差代价 `1782 → 102`（62 次迭代），desk `2091 → 56`；每个 landmark
+  平均约 11（chess）/ 4.7（desk）次跨帧观测，结构与标准 BA 一致。
+- **但仍无增益、且略差**：两场景 ATE 分别 +2.0% / +2.7%，AUC 基本持平。
+- **结论（强化上一轮）**：问题不在残差形式（标量深度 / 3D 点图 / 共享 landmark），
+  而在**监督信号本身**——VGGT 前馈输出对自身几何已自洽，用无监督重投影残差去"优化"只会引入小漂移。
+  这与 `gated_p3d`（≈基线）、`gated_cauchy`（≈基线）一致，三条证据互相印证。
+
+### 证据
+
+- `results/l3_ablation.jsonl`（251 → 253 行；新增 2 条 `gated_lm` dev 行，纯追加）；
+- `docs/tables.md` 重建后 `Table L3` 仍 154 行（4 条原型记录已排除，仅多一行说明）；
+- 隔离实验 `/tmp/p3d_root/results/l3_ablation.jsonl`（远端临时目录，含 log `lm.log`）；
+- `track2/selftest.py` 新增 `gated_lm` 正/反例（合成场景 `lm=90 obs=270`，方向性验证通过）。
+
+### 回滚
+
+- 代码：`git revert <本次 commit>`（`refine_lm`、变体、CLI、表排除、自检一并撤掉）。
+- 结果：`results/l3_ablation.jsonl` 只追加；如需移除原型行，按 commit 粒度回滚即可。
+- 远端临时目录 `/tmp/p3d_pkg`、`/tmp/p3d_root` 可直接 `rm -rf`，不影响正式数据。

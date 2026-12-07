@@ -167,10 +167,15 @@ def main() -> int:
         {"method": "vggt_ba_gated_p3d", "dataset": "toy", "scene": "same",
          "n_frames": 10, "align": "sim3", "ate": 0.05, "runtime_s": 1.0,
          "extra": {"base_method": "vggt", "variant": "gated_p3d"}},
+        {"method": "vggt_ba_gated_lm", "dataset": "toy", "scene": "same",
+         "n_frames": 10, "align": "sim3", "ate": 0.05, "runtime_s": 2.0,
+         "extra": {"base_method": "vggt", "variant": "gated_lm"}},
     ]
     kept, n_proto = make_tables.drop_prototypes(proto_fixture)
     ok &= check("make_tables excludes dev-only prototype variants",
-                n_proto == 1 and all(r["extra"].get("variant") != "gated_p3d" for r in kept),
+                n_proto == 2 and all(
+                    r["extra"].get("variant") not in make_tables.PROTOTYPE_VARIANTS
+                    for r in kept),
                 f"kept={len(kept)} dropped={n_proto}")
 
     # ---- 原型变体 gated_p3d：3D 点图重投影残差的方向性验证
@@ -230,6 +235,24 @@ def main() -> int:
     ok &= check("gated_p3d does not 'improve' garbage pointmaps (negative)",
                 e_bad >= e_after,
                 f"good {e_after:.4f} vs garbage {e_bad:.4f}")
+
+    # ---- 原型变体 gated_lm：共享 landmark BA 的方向性验证
+    cfg_lm = dict(cfg_p3d)
+    # feature_stride 必须够小，48×48 合成图才能在邻域帧产出跨帧观测（否则 pair_features 返回 None）
+    cfg_lm.update({"lm_per_frame": 30, "lm_window": 2, "lm_prior": 0.05, "feature_stride": 4})
+    P_lm, info_lm = run_l3.refine_lm(P_init, Kf, pts_gt, depth_gt, conf,
+                                     {"enabled": False}, cfg_lm, seed=0)
+    e_lm = eval_pose.evaluate(P_lm, P_gt, align="se3")["ate"]
+    ok &= check("gated_lm recovers perturbed pose on consistent 3D pointmaps",
+                e_lm < 0.5 * e_before and info_lm["n_observations"] >= info_lm["n_landmarks"],
+                f"ate {e_before:.4f} -> {e_lm:.4f} (lm={info_lm['n_landmarks']}"
+                f" obs={info_lm['n_observations']})")
+    P_lm_bad, _ = run_l3.refine_lm(P_init, Kf, np.zeros_like(pts_gt), depth_gt, conf,
+                                   {"enabled": False}, cfg_lm, seed=0)
+    e_lm_bad = eval_pose.evaluate(P_lm_bad, P_gt, align="se3")["ate"]
+    ok &= check("gated_lm does not 'improve' garbage pointmaps (negative)",
+                e_lm_bad >= e_lm,
+                f"good {e_lm:.4f} vs garbage {e_lm_bad:.4f}")
 
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1

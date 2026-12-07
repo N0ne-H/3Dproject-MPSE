@@ -29,7 +29,7 @@ L3_COLS = ["base_method", "method", "dataset", "scene", "n_frames", "align", "at
 PRIMARY_ALIGN = "sim3"
 
 # dev-only 原型变体：只为验证方向，不进报告表（见 AGENTS.md §4）
-PROTOTYPE_VARIANTS = {"gated_p3d"}
+PROTOTYPE_VARIANTS = {"gated_p3d", "gated_lm"}
 
 # 协议里的基线方法白名单（顺序即报告里的呈现顺序）
 L1_METHODS = ["colmap", "glomap", "vggsfm", "vggt", "vggt_omega", "dust3r", "spann3r",

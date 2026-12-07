@@ -450,6 +450,166 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
                "residual_mode": "pointmap3d"}
 
 
+# ------------------------------------------------------ prototype: landmark BA
+def refine_lm(poses0, K, pts, depth, conf, gate, cfg, seed=0):
+    """原型变体 `gated_lm`：共享 3D landmark 的 BA（pose 与点云联合优化）。
+
+    与 pairwise（refine_p3d）的结构差别：这里存在**跨帧共享的 3D landmark** {X_k}。
+      - 每个 anchor 帧采样若干像素生成 landmark，初值取该帧点图的世界坐标；
+      - landmark 通过投影在邻域帧产生**多视角观测**（对应关系在初值处一次性确定）；
+      - 残差 r = (pts[j](π(P_j^-1 X_k)) - X_k) / s_ref，其中 **X_k 与 P_j 都是变量**。
+    同一 landmark 被多帧共同约束，pose 与点云互相牵制——这才是标准 BA 的结构。
+    鲁棒核（Cauchy）与位姿先验沿用其它变体；landmark 另有弱先验以稳定条件数。
+    """
+    from scipy import sparse
+    from scipy.optimize import least_squares
+
+    n = len(poses0)
+    H, W = depth.shape[1:]
+    rng = np.random.default_rng(seed)
+
+    gate_cache = {}
+
+    def pair_gate(a, b):
+        key = (a, b) if a <= b else (b, a)
+        if key not in gate_cache:
+            f = pair_features(key[0], key[1], poses0, K, pts, depth, conf,
+                              cfg["feature_stride"])
+            if f is None:
+                gate_cache[key] = (0.0, 0.0)
+            elif not gate.get("enabled"):
+                gate_cache[key] = (1.0, float(f[1]))
+            else:
+                g = float(np.nan_to_num(gate_values(gate, np.asarray([f[0]]))[0]))
+                gate_cache[key] = (g, float(f[1]))
+        return gate_cache[key]
+
+    lm_per = max(8, int(cfg.get("lm_per_frame", 30)))
+    window = max(1, int(cfg.get("lm_window", 6)))
+    lm_xyz, obs_lm, obs_frame, obs_w, obs_sref = [], [], [], [], []
+    for a in range(n):
+        uv = pixel_grid(H, W, lm_per, rng)
+        iu = np.clip(np.round(uv[:, 0]).astype(int), 0, W - 1)
+        iv = np.clip(np.round(uv[:, 1]).astype(int), 0, H - 1)
+        da = depth[a][iv, iu]
+        for p in range(len(uv)):
+            if not np.isfinite(da[p]) or da[p] <= 1e-6:
+                continue
+            X = pts[a][iv[p], iu[p]].astype(np.float64)
+            if not np.all(np.isfinite(X)):
+                continue
+            k = len(lm_xyz)
+            lm_xyz.append(X)
+            for j in range(max(0, a - window), min(n, a + window + 1)):
+                if j == a:
+                    obs_lm.append(k); obs_frame.append(j)
+                    obs_w.append(1.0); obs_sref.append(float(da[p]))
+                    continue
+                w, pc = pair_gate(a, j)
+                if w < 0.05:
+                    continue
+                obs_lm.append(k); obs_frame.append(j)
+                obs_w.append(w * np.sqrt(max(pc, 1e-3)))
+                obs_sref.append(float(da[p]))
+    lm_xyz = np.asarray(lm_xyz, dtype=np.float64)
+    obs_lm = np.asarray(obs_lm, dtype=int)
+    obs_frame = np.asarray(obs_frame, dtype=int)
+    obs_w = np.asarray(obs_w, dtype=np.float64)
+    obs_sref = np.asarray(obs_sref, dtype=np.float64)
+    n_lm = len(lm_xyz)
+    n_obs = len(obs_lm)
+    lm_xyz0 = lm_xyz.copy()
+
+    free = list(range(1, n))                            # gauge: 固定第 0 帧
+    idx = {f: i for i, f in enumerate(free)}
+    n_pose = 6 * len(free)
+    npv = n_pose + 3 * n_lm
+    prior_w = cfg["prior_weight"]
+    lam_w = float(cfg.get("lm_prior", 0.1))
+    out_size = 3 * n_obs + 6 * len(free) + 3 * n_lm
+
+    def poses_Rt(x):
+        R = np.empty((n, 3, 3))
+        t = np.empty((n, 3))
+        R[0], t[0] = poses0[0][:3, :3], poses0[0][:3, 3]
+        for f in free:
+            b = 6 * idx[f]
+            T = exp_se3(x[b:b + 3], x[b + 3:b + 6]) @ poses0[f]
+            R[f], t[f] = T[:3, :3], T[:3, 3]
+        return R, t
+
+    def poses_full(x):
+        R, t = poses_Rt(x)
+        P = np.tile(np.eye(4), (n, 1, 1))
+        P[:, :3, :3] = R
+        P[:, :3, 3] = t
+        return P
+
+    def residuals(x):
+        R, t = poses_Rt(x)
+        Lm = x[n_pose:].reshape(n_lm, 3)
+        out = np.zeros(out_size)
+        rr = out[:3 * n_obs].reshape(n_obs, 3)
+        for j in range(n):
+            sel = np.where(obs_frame == j)[0]
+            if sel.size == 0:
+                continue
+            Xk = Lm[obs_lm[sel]]
+            Xc = (Xk - t[j]) @ R[j]
+            z = Xc[:, 2]
+            uvp = np.empty((sel.size, 2))
+            uvp[:, 0] = K[j][0, 0] * Xc[:, 0] / z + K[j][0, 2]
+            uvp[:, 1] = K[j][1, 1] * Xc[:, 1] / z + K[j][1, 2]
+            ok = ((z > 1e-6) & (uvp[:, 0] >= 0) & (uvp[:, 0] < W - 1)
+                  & (uvp[:, 1] >= 0) & (uvp[:, 1] < H - 1))
+            if not ok.any():
+                continue
+            s2 = sel[ok]
+            obs = np.stack([_bilinear(pts[j][:, :, c], uvp[ok, 0], uvp[ok, 1])
+                            for c in range(3)], 1)
+            rr[s2] = ((obs - Xk[ok]) / np.maximum(obs_sref[s2][:, None], 1e-6)
+                      * obs_w[s2][:, None])
+        pw = prior_w * (1.0 - min(float(np.mean(obs_w)) + 1e-6, 1.0))
+        rp = out[3 * n_obs:3 * n_obs + 6 * len(free)].reshape(len(free), 6)
+        for f in free:
+            b = 6 * idx[f]
+            rp[idx[f]] = pw * x[b:b + 6]
+        rl = out[3 * n_obs + 6 * len(free):].reshape(n_lm, 3)
+        rl[:] = lam_w * (Lm - lm_xyz0)
+        return out
+
+    sp = sparse.lil_matrix((out_size, npv))
+    for o in range(n_obs):
+        j, k = int(obs_frame[o]), int(obs_lm[o])
+        if j in idx:
+            for c in range(6):
+                sp[3 * o:3 * o + 3, 6 * idx[j] + c] = 1
+        for c in range(3):
+            sp[3 * o:3 * o + 3, n_pose + 3 * k + c] = 1
+    base = 3 * n_obs
+    for f in free:
+        for c in range(6):
+            sp[base + 6 * idx[f] + c, 6 * idx[f] + c] = 1
+    base2 = 3 * n_obs + 6 * len(free)
+    for k in range(n_lm):
+        for c in range(3):
+            sp[base2 + 3 * k + c, n_pose + 3 * k + c] = 1
+
+    x0 = np.zeros(npv)
+    x0[n_pose:] = lm_xyz.ravel()
+    cost0 = float(np.sum(residuals(x0) ** 2))
+    sol = least_squares(residuals, x0, loss="cauchy", f_scale=0.1,
+                        jac_sparsity=sp.tocsr(), method="trf",
+                        max_nfev=cfg["max_nfev"], verbose=0)
+    P = poses_full(sol.x)
+    return P, {"n_pairs": 0, "n_landmarks": n_lm, "n_observations": n_obs,
+               "g_mean": 0.0, "g_kept": 0.0,
+               "cost": float(sol.cost), "cost0": cost0,
+               "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
+               "residuals": int(sol.fun.size), "prior_weight": prior_w,
+               "scale_range": None, "residual_mode": "landmark"}
+
+
 # --------------------------------------------------------------------------- driver
 VARIANTS = {
     "none": "vggt_ba_none",
@@ -460,6 +620,7 @@ VARIANTS = {
     "gated_scale": "vggt_ba_gated_scale",
     "gated_init_b": "vggt_ba_gated_init_b",
     "gated_p3d": "vggt_ba_gated_p3d",      # 原型：3D 点图重投影残差（dev-only）
+    "gated_lm": "vggt_ba_gated_lm",        # 原型：共享 landmark BA（dev-only）
 }
 
 
@@ -507,6 +668,9 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                 if v == "gated_p3d":
                     P, info = refine_p3d(poses0, K, pts, depth, conf, gate,
                                          cfg, seed=cfg["seed"])
+                elif v == "gated_lm":
+                    P, info = refine_lm(poses0, K, pts, depth, conf, gate,
+                                        cfg, seed=cfg["seed"])
                 else:
                     P, info = refine(poses0, K, pts, depth, conf, gate, v,
                                      cfg, seed=cfg["seed"])
@@ -554,12 +718,17 @@ def main(argv=None) -> int:
     ap.add_argument("--max-pairs", type=int, default=120)
     ap.add_argument("--prior-weight", type=float, default=1.0)
     ap.add_argument("--max-nfev", type=int, default=60)
+    ap.add_argument("--lm-per-frame", type=int, default=30)
+    ap.add_argument("--lm-window", type=int, default=6)
+    ap.add_argument("--lm-prior", type=float, default=0.1)
     ap.add_argument("--trace", action="store_true")
     args = ap.parse_args(argv)
 
     cfg = {"pixels_per_pair": args.pixels_per_pair, "feature_stride": args.feature_stride,
            "stride_cap": args.stride_cap, "max_pairs": args.max_pairs,
            "prior_weight": args.prior_weight, "max_nfev": args.max_nfev,
+           "lm_per_frame": args.lm_per_frame, "lm_window": args.lm_window,
+           "lm_prior": args.lm_prior,
            "align": args.align, "seed": args.seed, "trace": args.trace}
     variants = list(VARIANTS) if args.variant == "all" else args.variant.split(",")
     for v in variants:
