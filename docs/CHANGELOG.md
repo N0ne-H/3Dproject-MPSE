@@ -496,3 +496,44 @@
 - 代码：`git revert <本次 commit>`（`refine_lm`、变体、CLI、表排除、自检一并撤掉）。
 - 结果：`results/l3_ablation.jsonl` 只追加；如需移除原型行，按 commit 粒度回滚即可。
 - 远端临时目录 `/tmp/p3d_pkg`、`/tmp/p3d_root` 可直接 `rm -rf`，不影响正式数据。
+
+---
+
+## 2026-12-07 · 原型补跑全场景：`gated_p3d` / `gated_lm` × vggt / vggt_omega（各 11 场景）
+
+> 起因：此前两个原型只在 dev（chess、desk）验证过。本次把参数**冻结在 dev 选定的值**
+> （`gated_lm`: lm_per_frame=30 / lm_window=6 / lm_prior=0.1；`gated_p3d` 用默认 prior_weight=1.0），
+> 在**全部 11 个场景 × 两个骨干**上做**留出评估**（非调参）。原型仍 dev-only、不进报告表。
+
+### 做了什么
+
+- 运行：`run_l3 --variant {gated_p3d,gated_lm} --all-scenes`，base ∈ {vggt, vggt_omega}；
+  4 次调用 × 11 场景 = **44 行**，全程在隔离包 `/tmp/p3d_pkg` + `/tmp/p3d_root`。
+
+### 数据说了什么（align=sim3；比值 = ATE / 同骨干同场景 `none`）
+
+| 骨干 / 变体 | 场景数 | 比值 median | 比值 mean | 最大 | `|ratio-1|>5%` 的场景 |
+|---|---|---|---|---|---|
+| vggt / `gated_p3d` | 11 | 1.0000 | 1.0009 | 1.013 | 无 |
+| vggt_omega / `gated_p3d` | 11 | 1.0001 | 1.0020 | 1.015 | 无 |
+| vggt / `gated_lm` | 11 | 1.0030 | 1.0832 | 1.945 | `fr2_xyz ×1.95`↓、`fr3_long_office ×0.93`↑ |
+| vggt_omega / `gated_lm` | 11 | 0.9998 | 1.0077 | 1.099 | `fr2_desk ×1.10`↓ |
+
+- **`gated_p3d` 全场景 ≈ 基线**：中位数 1.000，极差 ±1.5%，无任何场景崩溃或显著退化。3D 点图残差是"安全但无收益"。
+- **`gated_lm` 中位数也 ≈ 1.00，但尾部退化**：多数场景 ±3% 内，个别场景明显变差
+  （vggt 的 `fr2_xyz` ATE ×1.95，base 极小 0.0032→0.0062；omega 的 `fr2_desk` ×1.10），
+  也有轻微改善（vggt 的 `fr3_long_office` ×0.93）。**无 collapse**。
+- **结论（与 dev 一致、且更强）**：无论 backbone、无论残差形式，无监督 BA 在 dev 之外同样**没有系统性增益**；
+  共享 landmark（`gated_lm`）反而在个别场景引入不稳定。三条原型证据（p3d / lm / cauchy）互相印证：
+  前馈输出已自洽，缺的是更好的监督信号，不是更复杂的 BA。
+
+### 证据
+
+- `results/l3_ablation.jsonl`（253 → **297 行**；新增 44 条原型行，纯追加）；
+- `docs/tables.md` 重建后 `Table L3` 仍 154 行（现排除 48 条原型记录，仅多一行说明）；
+- 隔离实验日志 `/tmp/p3d_pkg/lm_all.log`、结果 `/tmp/p3d_root/results/l3_ablation.jsonl`（远端临时目录）。
+
+### 回滚
+
+- 结果：`results/l3_ablation.jsonl` 只追加；移除原型行按 commit 粒度回滚。
+- 远端临时目录可直接 `rm -rf`，不影响正式数据。

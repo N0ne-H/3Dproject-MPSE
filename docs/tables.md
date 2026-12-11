@@ -10,7 +10,7 @@ source: `results` — 380 records
 | l2_viewcount | 24 |
 | l3 | 154 |
 
-（已排除 4 条 dev-only 原型记录：['gated_lm', 'gated_p3d']，不进报告）
+（已排除 48 条 dev-only 原型记录：['gated_lm', 'gated_p3d']，不进报告）
 
 
 ## Table L1: pose 基线主表 (ATE / RPE / AUC)
