@@ -3,14 +3,18 @@
 # 协议是唯一权威：任何 stride / align / scene 列表的改动必须先改这里，再全量重跑，
 # 并在 docs/CHANGELOG_protocol.md 里补一条带证据的记录。
 
-version: 2.2
-frozen_at: "2026-11-29"
-supersedes: 2.1
+version: 2.3
+frozen_at: "2026-12-18"
+supersedes: 2.2
 owner: track2-team
 
 global:
   seed: 0
-  image_short_side: 518        # VGGT 系默认输入边长；必须对所有前馈方法一致
+  input_resolution_policy:
+    note: "各方法按其官方推理分辨率实测，具体维度实时记录于 predictions/*.meta.json 的 input_res"
+    vggt: [392, 518]           # VGGT-1B longest side 518 (官方 preprocess)
+    vggt_omega: [368, 480]     # VGGT-Omega-1B-416-Reproduction，按 reproduction.md 416x416 pixel budget
+    colmap: [480, 640]         # 原生 RGB 分辨率
   interpolation: bilinear
   frame_order: "sorted_by_timestamp"   # 禁止随机重排后再按原顺序评测（L2#2 例外，走 map-back）
   max_frames_default: 100

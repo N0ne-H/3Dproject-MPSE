@@ -70,7 +70,6 @@ def pixel_grid(H: int, W: int, k: int, rng: np.random.Generator) -> np.ndarray:
         uv = np.stack([us.ravel(), vs.ravel()], 1).astype(np.float64)
     else:
         uv = np.stack([rng.uniform(0, W - 1, k), rng.uniform(0, H - 1, k)], 1)
-    du = np.array([0.5, 0.0, 1.0, 0.0, 0.5]) - 0.5   # 四点双线性偏移，避免中心退化
     return uv
 
 
@@ -92,7 +91,10 @@ def load_gate(path: Path) -> dict:
         g = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception:
         g = json.loads(path.read_text(encoding="utf-8"))
-    g["enabled"] = all(f"w_{k}" in g for k in ("overlap", "parallax", "rotation"))
+    if g.get("type") == "geometric_rules":
+        g["enabled"] = all(k in g for k in ("min_overlap", "min_parallax", "max_rotation_deg"))
+    else:
+        g["enabled"] = all(f"w_{k}" in g for k in ("overlap", "parallax", "rotation"))
     return g
 
 
@@ -100,6 +102,11 @@ def gate_values(g: dict, feats: np.ndarray) -> np.ndarray:
     """feats = [overlap, parallax, rel_rot_deg] -> g in [0,1]"""
     if not g.get("enabled"):
         return np.ones(len(feats))
+    if g.get("type") == "geometric_rules":
+        ok = ((feats[:, 0] >= float(g["min_overlap"]))
+              & (feats[:, 1] >= float(g["min_parallax"]))
+              & (feats[:, 2] <= float(g["max_rotation_deg"])))
+        return ok.astype(np.float64)
     z = (feats - np.array([g["mu_overlap"], g["mu_parallax"], g["mu_rotation"]])) / \
         np.array([g["sd_overlap"], g["sd_parallax"], g["sd_rotation"]])
     # 门控想要"重叠高 / 视差够 / 旋转小"。parallax 与 rotation 在拟合里方向已由数据定，
@@ -138,47 +145,70 @@ def pair_features(i, j, poses, K, pts, depth, conf, stride=8):
     return np.array([overlap, parallax, rot]), float(np.mean(C_i))
 
 
-def pairwise_umeyama(i, j, poses, pts, stride=8):
-    """帧 i 的点图与帧 j 的点图在同一批像素上的 3D-3D 对齐 -> 相对位姿。"""
-    Pi = pts[i][::stride, ::stride].reshape(-1, 3)
-    Pj = pts[j][::stride, ::stride].reshape(-1, 3)
-    ok = np.isfinite(Pi).all(1) & np.isfinite(Pj).all(1)
-    if ok.sum() < 100:
+def pairwise_umeyama(i, j, poses, K, pts, depth, stride=8):
+    """通过投影共视像素找到帧 i 与帧 j 的 3D-3D 对应点，做刚体 Umeyama 对齐。"""
+    Pi = pts[i][::stride, ::stride].reshape(-1, 3).astype(np.float64)
+    Di = depth[i][::stride, ::stride].reshape(-1).astype(np.float64)
+    ok = np.isfinite(Pi).all(1) & np.isfinite(Di) & (Di > 1e-6)
+    if ok.sum() < 50:
         return None
-    a, b = Pi[ok], Pj[ok]
+    Pi = Pi[ok]
+    Pj_cam = (Pi - poses[j][:3, 3]) @ poses[j][:3, :3]
+    z = Pj_cam[:, 2]
+    uv = (K[j] @ Pj_cam.T).T
+    uv = uv[:, :2] / np.maximum(uv[:, 2:3], 1e-9)
+    H, W = depth[j].shape
+    inb = ((z > 1e-6) & (uv[:, 0] >= 0) & (uv[:, 0] < W - 1)
+           & (uv[:, 1] >= 0) & (uv[:, 1] < H - 1))
+    if inb.sum() < 50:
+        return None
+    u_inb, v_inb = uv[inb, 0], uv[inb, 1]
+    d_j = _bilinear(depth[j].astype(np.float64), u_inb, v_inb)
+    vis = np.isfinite(d_j) & (d_j > 1e-6) & (
+        np.abs(z[inb] - d_j) / np.maximum(np.abs(d_j), 1e-6) < 0.05)
+    if vis.sum() < 50:
+        return None
+    Pi_vis = Pi[inb][vis]
+    u_v, v_v = u_inb[vis], v_inb[vis]
+    pts_j = pts[j].astype(np.float64)
+    Pj_vis = np.stack([_bilinear(pts_j[..., c], u_v, v_v) for c in range(3)], axis=1)
+    fin = np.isfinite(Pi_vis).all(1) & np.isfinite(Pj_vis).all(1)
+    if fin.sum() < 50:
+        return None
+    a, b = Pi_vis[fin], Pj_vis[fin]
     d = np.linalg.norm(a - b, axis=1)
-    keep = d < np.quantile(d, 0.8)                      # 只用残差小的 80% 做初值
-    R, t, s = eval_pose.umeyama(a[keep], b[keep], with_scale=False)
+    keep = d <= np.quantile(d, 0.8)
+    if keep.sum() < 10:
+        keep = np.ones(len(d), dtype=bool)
+    R, t, _ = eval_pose.umeyama(a[keep], b[keep], with_scale=False)
     T = np.eye(4)
     T[:3, :3] = R
     T[:3, 3] = t
-    return T                                            # 把 i 的点映射到 j 的点：p_j ≈ T p_i
+    return T                                            # 把帧 i 世界点映射到帧 j 世界点：P_j ≈ T P_i
 
 
-def init_from_pairs(n, pairs, poses, pts, gvals, stride=8):
+def init_from_pairs(n, pairs, poses, K, pts, depth, gvals, stride=8):
     """初值 B：成对相对位姿沿最大门控生成树串联（Anchor3R 式 current-centric 组合的简化）。"""
-    edges = {}
+    adj: dict[int, list[tuple[int, np.ndarray, float]]] = {}
     for (i, j), gv in zip(pairs, gvals):
         if gv < 0.5:
             continue
-        T = pairwise_umeyama(i, j, poses, pts, stride)
+        T = pairwise_umeyama(i, j, poses, K, pts, depth, stride)
         if T is not None:
-            edges[(i, j)] = (T, gv)
-    if not edges:
+            T_rel = np.linalg.inv(T @ poses[i]) @ poses[j]
+            adj.setdefault(i, []).append((j, T_rel, float(gv)))
+            adj.setdefault(j, []).append((i, np.linalg.inv(T_rel), float(gv)))
+    if not adj:
         return poses.copy()
-    adj: dict[int, list[tuple[int, np.ndarray]]] = {}
-    for (i, j), (T, _) in edges.items():
-        adj.setdefault(i, []).append((j, T))            # p_j = T p_i
-        adj.setdefault(j, []).append((i, np.linalg.inv(T)))
     out = poses.copy()
     seen = {0}
     queue = [0]
     while queue:
         i = queue.pop(0)
-        for j, T in sorted(adj.get(i, []), key=lambda e: -edges.get((i, e[0]), edges.get((e[0], i), (None, 0)))[1]):
+        for j, T_rel, _ in sorted(adj.get(i, []), key=lambda e: -e[2]):
             if j in seen:
                 continue
-            out[j] = T @ poses[i]                       # 链式传播
+            out[j] = out[i] @ T_rel
             seen.add(j)
             queue.append(j)
     return out
@@ -205,22 +235,34 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
     feats = np.asarray(feats)
     pconfs = np.asarray(pconfs)
 
-    if variant in ("uncond",):
-        gvals = np.ones(len(pairs))
-    elif variant in ("none",):
+    if variant == "none":
         return poses0.copy(), {"n_pairs": len(pairs), "g_mean": 0.0}
-    else:
-        gvals = gate_values(gate, feats) if gate.get("enabled") else np.ones(len(pairs))
 
-    if variant == "gated_conf":
-        w_pair = gvals * pconfs
+    geom_gvals = gate_values(gate, feats) if gate.get("enabled") else np.ones(len(pairs))
+    if variant in ("uncond", "uncond_cauchy"):
+        gvals = np.ones(len(pairs))
+        w_pair = gvals
+    elif variant in ("conf_gate", "conf_gate_cauchy"):
+        k_keep = int(np.sum(geom_gvals > 0.5))
+        gvals = np.zeros(len(pairs))
+        if k_keep > 0:
+            top_idx = np.argsort(-pconfs, kind="mergesort")[:k_keep]
+            gvals[top_idx] = 1.0
+        w_pair = gvals
+    elif variant == "gated_conf":
+        gvals = geom_gvals
+        pos = pconfs[pconfs > 0]
+        c_med = float(np.median(pos)) if pos.size else 1.0
+        c_norm = np.clip(pconfs / max(c_med, 1e-6), 0.1, 3.0)
+        w_pair = gvals * c_norm
     else:
+        gvals = geom_gvals
         w_pair = gvals
     w_pair = np.nan_to_num(w_pair, nan=0.0)
 
     init = poses0
     if variant == "gated_init_b":
-        init = init_from_pairs(n, pairs, poses0, pts, gvals, cfg["feature_stride"])
+        init = init_from_pairs(n, pairs, poses0, K, pts, depth, gvals, cfg["feature_stride"])
 
     # 每帧采样像素（固定，保证残差函数确定性）
     k = max(100, cfg["pixels_per_pair"])
@@ -254,9 +296,9 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
             r = np.zeros(k)
             uv = uv_s[i]
             z = _bilinear(depth[i] * s[i], uv[:, 0], uv[:, 1])
-            good = np.isfinite(z) & (z > 1e-6)
-            if good.sum() >= 20:
-                uu, vv, zz = uv[good, 0], uv[good, 1], z[good]
+            idx_good = np.flatnonzero(np.isfinite(z) & (z > 1e-6))
+            if idx_good.size >= 20:
+                uu, vv, zz = uv[idx_good, 0], uv[idx_good, 1], z[idx_good]
                 rays = np.stack([(uu - K[i][0, 2]) / K[i][0, 0],
                                  (vv - K[i][1, 2]) / K[i][1, 1], np.ones_like(uu)], 1)
                 Pw = (rays * zz[:, None]) @ P[i][:3, :3].T + P[i][:3, 3]
@@ -268,18 +310,20 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
                 uvj_all = uvj_all[:, :2] / np.maximum(uvj_all[:, 2:3], 1e-9)
                 inb = ((uvj_all[:, 0] >= 0) & (uvj_all[:, 0] < W - 1)
                        & (uvj_all[:, 1] >= 0) & (uvj_all[:, 1] < H - 1))
-                sel = inb & (Pj[:, 2] > 1e-6)
-                if sel.sum() >= 20:
-                    dj = _bilinear(depth[j] * s[j], uvj_all[sel, 0], uvj_all[sel, 1])
-                    goodj = np.isfinite(dj) & (dj > 1e-6)
-                    if goodj.sum() >= 20:
-                        rr = (Pj[sel, 2][goodj] - dj[goodj]) / np.maximum(dj[goodj], 1e-6)
-                        m = min(k, rr.size)
-                        r[:m] = rr[:m] * (w_pair[kk] * np.sqrt(max(pconfs[kk], 1e-3)))
+                sel_local = np.flatnonzero(inb & (Pj[:, 2] > 1e-6))
+                if sel_local.size >= 20:
+                    dj = _bilinear(depth[j] * s[j], uvj_all[sel_local, 0], uvj_all[sel_local, 1])
+                    goodj_local = np.flatnonzero(np.isfinite(dj) & (dj > 1e-6))
+                    if goodj_local.size >= 20:
+                        slot_idx = idx_good[sel_local[goodj_local]]
+                        zj = Pj[sel_local[goodj_local], 2]
+                        dj_v = dj[goodj_local]
+                        rr = (zj - dj_v) / np.maximum(dj_v, 1e-6)
+                        r[slot_idx] = rr * w_pair[kk]
             out[row:row + k] = r
             row += k
         if n_prior:
-            pw = prior_w * (1.0 - min(float(np.mean(w_pair)) + 1e-6, 1.0))
+            pw = float(prior_w)
             for f in free:
                 b = 6 * idx[f]
                 out[row:row + 6] = pw * x[b:b + 6]
@@ -298,6 +342,9 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
             if f in idx:
                 for c in range(6):
                     sp[row:row + k, 6 * idx[f] + c] = 1
+        if n_scale:
+            sp[row:row + k, 6 * len(free) + i] = 1
+            sp[row:row + k, 6 * len(free) + j] = 1
         row += k
     if n_prior:
         for f in free:
@@ -311,7 +358,7 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
 
     x0 = np.zeros(npv)
     cost0 = float(np.sum(residuals(x0) ** 2))   # 初值代价：诊断目标函数本身对不对
-    loss = "cauchy" if variant == "gated_cauchy" else "linear"
+    loss = "cauchy" if variant in ("uncond_cauchy", "gated_cauchy", "conf_gate_cauchy") else "linear"
     sol = least_squares(residuals, x0, loss=loss, f_scale=0.1,
                         jac_sparsity=sp.tocsr(), method="trf",
                         max_nfev=cfg["max_nfev"], verbose=0)
@@ -322,23 +369,13 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
                "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
                "residuals": int(sol.fun.size),
                "prior_weight": prior_w,
-               "scale_range": [float(s.min()), float(s.max())] if n_scale else None}
+               "scale_range": [float(s.min()), float(s.max())] if n_scale else None,
+               "residual_mode": "depth", "loss": loss}
 
 
-# ------------------------------------------------------ prototype: pointmap BA
-def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
-    """原型变体 `gated_p3d`：3D 点图重投影一致性，替换标量深度残差。
-
-    与 refine() 的门控/Cauchy/先验设置**完全一致**，唯一差别是数据项：
-      对 pair (i,j)、i 帧采样像素 uv：
-        x_i    = K_i^-1 [u,v,1] * depth_i[uv]        # i 相机系观测点
-        X_i    = P_i @ x_i                            # 变到世界系（依赖 P_i）
-        X_j    = P_j^-1 X_i                           # 变到 j 相机系（依赖 P_j）
-        uv_j   = project(K_j, X_j)
-        X_j_obs= bilinear(pts[j], uv_j)               # j 帧点图在该像素的世界坐标
-        r      = (X_i - X_j_obs) / s_ref              # 世界系 3 维残差
-    相比标量深度：多了横向 (u,v) 约束，且同时约束 P_i 与 P_j（P_i 通过 X_i 进入）。
-    """
+# ------------------------------------------------------ pointmap 3D BA
+def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
+    """3D 点图重投影一致性 BA（pointmap3d 残差），支持门控、置信度门控与鲁棒核。"""
     from scipy import sparse
     from scipy.optimize import least_squares
 
@@ -357,7 +394,24 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
             pconfs.append(f[1])
     feats = np.asarray(feats)
     pconfs = np.asarray(pconfs)
-    gvals = gate_values(gate, feats) if gate.get("enabled") else np.ones(len(pairs))
+
+    geom_gvals = gate_values(gate, feats) if gate.get("enabled") else np.ones(len(pairs))
+    if variant in ("uncond_p3d", "uncond_p3d_cauchy"):
+        gvals = np.ones(len(pairs))
+        loss = "cauchy" if variant == "uncond_p3d_cauchy" else "linear"
+    elif variant in ("conf_gate_p3d", "conf_gate_p3d_linear"):
+        k_keep = int(np.sum(geom_gvals > 0.5))
+        gvals = np.zeros(len(pairs))
+        if k_keep > 0:
+            top_idx = np.argsort(-pconfs, kind="mergesort")[:k_keep]
+            gvals[top_idx] = 1.0
+        loss = "linear" if variant == "conf_gate_p3d_linear" else "cauchy"
+    elif variant == "gated_p3d_linear":
+        gvals = geom_gvals
+        loss = "linear"
+    else:  # gated_p3d
+        gvals = geom_gvals
+        loss = "cauchy"
     w_pair = np.nan_to_num(gvals, nan=0.0)
 
     init = poses0
@@ -377,7 +431,7 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
 
     active = [kk for kk in range(len(pairs)) if w_pair[kk] > 1e-6]
     n_prior = len(free) * 6 if prior_w > 0 else 0
-    rows_pp = 3 * k                                     # 每对 3 维残差 × k 像素
+    rows_pp = 3 * k                                     # 每对 3 维残差 × k 固定像素槽位
     n_rows = len(active) * rows_pp + n_prior
 
     def residuals(x):
@@ -386,12 +440,12 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
         row = 0
         for kk in active:
             i, j = pairs[kk]
-            r = np.zeros(rows_pp)
+            r_mat = np.zeros((k, 3))
             uv = uv_s[i]
             di = _bilinear(depth[i], uv[:, 0], uv[:, 1])
-            good = np.isfinite(di) & (di > 1e-6)
-            if good.sum() >= 20:
-                uu, vv, zz = uv[good, 0], uv[good, 1], di[good]
+            idx_good = np.flatnonzero(np.isfinite(di) & (di > 1e-6))
+            if idx_good.size >= 20:
+                uu, vv, zz = uv[idx_good, 0], uv[idx_good, 1], di[idx_good]
                 rays = np.stack([(uu - K[i][0, 2]) / K[i][0, 0],
                                  (vv - K[i][1, 2]) / K[i][1, 1],
                                  np.ones_like(uu)], 1)
@@ -401,19 +455,20 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
                 uvj = uvj[:, :2] / np.maximum(uvj[:, 2:3], 1e-9)
                 inb = ((Xj[:, 2] > 1e-6) & (uvj[:, 0] >= 0) & (uvj[:, 0] < W - 1)
                        & (uvj[:, 1] >= 0) & (uvj[:, 1] < H - 1))
-                if inb.sum() >= 20:
-                    sel = np.where(inb)[0]
-                    obs = np.stack([_bilinear(pts[j][:, :, c], uvj[sel, 0], uvj[sel, 1])
+                sel_local = np.flatnonzero(inb)
+                if sel_local.size >= 20:
+                    obs = np.stack([_bilinear(pts[j][:, :, c], uvj[sel_local, 0], uvj[sel_local, 1])
                                     for c in range(3)], 1)
-                    s_ref = float(np.median(zz))
-                    rr = (Xw[sel] - obs) / max(s_ref, 1e-6)
-                    m = min(sel.size, rr.shape[0])
-                    rr = rr[:m] * (w_pair[kk] * np.sqrt(max(pconfs[kk], 1e-3)))
-                    r[:3 * m] = rr.reshape(-1)
-            out[row:row + rows_pp] = r
+                    fin_local = np.flatnonzero(np.isfinite(obs).all(1))
+                    if fin_local.size >= 20:
+                        slot_idx = idx_good[sel_local[fin_local]]
+                        s_ref = float(np.median(zz))
+                        rr = (Xw[sel_local[fin_local]] - obs[fin_local]) / max(s_ref, 1e-6)
+                        r_mat[slot_idx] = rr * w_pair[kk]
+            out[row:row + rows_pp] = r_mat.ravel()
             row += rows_pp
         if n_prior:
-            pw = prior_w * (1.0 - min(float(np.mean(w_pair)) + 1e-6, 1.0))
+            pw = float(prior_w)
             for f in free:
                 b = 6 * idx[f]
                 out[row:row + 6] = pw * x[b:b + 6]
@@ -437,7 +492,7 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
 
     x0 = np.zeros(npv)
     cost0 = float(np.sum(residuals(x0) ** 2))
-    sol = least_squares(residuals, x0, loss="cauchy", f_scale=0.1,
+    sol = least_squares(residuals, x0, loss=loss, f_scale=0.1,
                         jac_sparsity=sp.tocsr(), method="trf",
                         max_nfev=cfg["max_nfev"], verbose=0)
     P = unpack(sol.x)
@@ -447,7 +502,7 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, cfg, seed=0):
                "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
                "residuals": int(sol.fun.size),
                "prior_weight": prior_w, "scale_range": None,
-               "residual_mode": "pointmap3d"}
+               "residual_mode": "pointmap3d", "loss": loss}
 
 
 # ------------------------------------------------------ prototype: landmark BA
@@ -611,20 +666,35 @@ def refine_lm(poses0, K, pts, depth, conf, gate, cfg, seed=0):
 
 
 # --------------------------------------------------------------------------- driver
+P3D_VARIANTS = (
+    "uncond_p3d", "uncond_p3d_cauchy",
+    "gated_p3d_linear", "gated_p3d",
+    "conf_gate_p3d_linear", "conf_gate_p3d",
+)
+
 VARIANTS = {
     "none": "vggt_ba_none",
     "uncond": "vggt_ba_uncond",
+    "uncond_cauchy": "vggt_ba_uncond_cauchy",
     "gated": "vggt_ba_gated",
     "gated_conf": "vggt_ba_gated_conf",
     "gated_cauchy": "vggt_ba_gated_cauchy",
+    "conf_gate": "vggt_ba_conf_gate",
+    "conf_gate_cauchy": "vggt_ba_conf_gate_cauchy",
     "gated_scale": "vggt_ba_gated_scale",
     "gated_init_b": "vggt_ba_gated_init_b",
-    "gated_p3d": "vggt_ba_gated_p3d",      # 原型：3D 点图重投影残差（dev-only）
+    "uncond_p3d": "vggt_ba_uncond_p3d",
+    "uncond_p3d_cauchy": "vggt_ba_uncond_p3d_cauchy",
+    "gated_p3d_linear": "vggt_ba_gated_p3d_linear",
+    "gated_p3d": "vggt_ba_gated_p3d",
+    "conf_gate_p3d_linear": "vggt_ba_conf_gate_p3d_linear",
+    "conf_gate_p3d": "vggt_ba_conf_gate_p3d",
     "gated_lm": "vggt_ba_gated_lm",        # 原型：共享 landmark BA（dev-only）
 }
 
 
-def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root: Path) -> int:
+def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root: Path,
+              out_path: Path | None = None) -> int:
     pred_path = root / "predictions" / base / ds / f"{sc}.npy"
     raw_path = pred_path.with_suffix(".raw.npz")
     meta_path = pred_path.with_suffix(".meta.json")
@@ -654,7 +724,7 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
 
     baseline_metrics = eval_pose.evaluate(poses0, gt, align=cfg["align"], seed=cfg["seed"])
     base_ate = baseline_metrics["ate"]
-    out = root / "results" / "l3_ablation.jsonl"
+    out = out_path if out_path is not None else (root / "results" / "l3_ablation.jsonl")
     out.parent.mkdir(parents=True, exist_ok=True)
     for v in variants:
         try:
@@ -665,15 +735,12 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                 mtr = baseline_metrics
             else:
                 t0 = time.time()
-                if v == "gated_p3d":
-                    P, info = refine_p3d(poses0, K, pts, depth, conf, gate,
-                                         cfg, seed=cfg["seed"])
-                elif v == "gated_lm":
-                    P, info = refine_lm(poses0, K, pts, depth, conf, gate,
-                                        cfg, seed=cfg["seed"])
+                if v == "gated_lm":
+                    P, info = refine_lm(poses0, K, pts, depth, conf, gate, cfg, seed=cfg["seed"])
+                elif v in P3D_VARIANTS:
+                    P, info = refine_p3d(poses0, K, pts, depth, conf, gate, v, cfg, seed=cfg["seed"])
                 else:
-                    P, info = refine(poses0, K, pts, depth, conf, gate, v,
-                                     cfg, seed=cfg["seed"])
+                    P, info = refine(poses0, K, pts, depth, conf, gate, v, cfg, seed=cfg["seed"])
                 rt = time.time() - t0
                 mtr = eval_pose.evaluate(P, gt, align=cfg["align"], seed=cfg["seed"])
         except Exception as exc:
@@ -692,6 +759,7 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                "extra": info | {"base_method": base, "variant": v,
                                 "base_ate": base_ate, "collapse": collapse,
                                 "gate_source": str(root / "configs" / "gate_thresholds.yaml"),
+                                "gate_type": gate.get("type", "logistic"),
                                 "gt_used_in_optimizer": False}}
         with out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -716,21 +784,17 @@ def main(argv=None) -> int:
     ap.add_argument("--feature-stride", type=int, default=8)
     ap.add_argument("--stride-cap", type=int, default=10)
     ap.add_argument("--max-pairs", type=int, default=120)
-    ap.add_argument("--prior-weight", type=float, default=1.0)
+    ap.add_argument("--prior-weight", type=float, default=0.1)
     ap.add_argument("--max-nfev", type=int, default=60)
-    ap.add_argument("--lm-per-frame", type=int, default=30)
-    ap.add_argument("--lm-window", type=int, default=6)
-    ap.add_argument("--lm-prior", type=float, default=0.1)
+    ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--trace", action="store_true")
     args = ap.parse_args(argv)
 
     cfg = {"pixels_per_pair": args.pixels_per_pair, "feature_stride": args.feature_stride,
            "stride_cap": args.stride_cap, "max_pairs": args.max_pairs,
            "prior_weight": args.prior_weight, "max_nfev": args.max_nfev,
-           "lm_per_frame": args.lm_per_frame, "lm_window": args.lm_window,
-           "lm_prior": args.lm_prior,
            "align": args.align, "seed": args.seed, "trace": args.trace}
-    variants = list(VARIANTS) if args.variant == "all" else args.variant.split(",")
+    variants = [k for k in VARIANTS if k != "gated_lm"] if args.variant == "all" else args.variant.split(",")
     for v in variants:
         if v not in VARIANTS:
             raise SystemExit(f"unknown variant {v!r}; choose from {sorted(VARIANTS)}")
@@ -751,7 +815,7 @@ def main(argv=None) -> int:
         jobs = [j for j in jobs if j[0] == args.dataset]
 
     for ds, sc in jobs:
-        run_scene(args.base, ds, sc, variants, cfg, root)
+        run_scene(args.base, ds, sc, variants, cfg, root, out_path=args.out)
     return 0
 
 

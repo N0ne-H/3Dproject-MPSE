@@ -89,9 +89,15 @@ def load_points(raw_npz: Path, images_dir: Path, frame_ids: list[int],
         img_path = frames[min(fid, len(frames) - 1)]
         im = Image.open(img_path).convert("RGB").resize((W, H), Image.BILINEAR)
         arr = np.asarray(im).astype(np.uint8)[::pix, ::pix].reshape(-1, 3)
-        keep = np.isfinite(p).all(1) & (c > np.percentile(c, 25))
+        valid = np.isfinite(p).all(1) & np.isfinite(c)
+        if not valid.any():
+            continue
+        thr = float(np.percentile(c[valid], 25))
+        keep = valid & (c >= thr)
         pts.append(p[keep])
         cols.append(arr[keep])
+    if not pts:
+        return None, None
     return np.concatenate(pts), np.concatenate(cols)
 
 
@@ -176,7 +182,7 @@ def main(argv=None) -> int:
     ap.add_argument("--root", type=Path, default=Path("."))
     ap.add_argument("--dataset", default="tum_rgbd")
     ap.add_argument("--scenes", nargs="*", default=None)
-    ap.add_argument("--methods", nargs="*", default=["colmap", "vggt"])
+    ap.add_argument("--methods", nargs="*", default=["colmap", "vggt", "vggt_omega"])
     ap.add_argument("--pred-root", type=Path, default=Path("predictions"))
     ap.add_argument("--data-root", type=Path, default=Path("data"))
     ap.add_argument("--out", type=Path, default=Path("views/export"))
@@ -216,9 +222,17 @@ def main(argv=None) -> int:
                 continue
             poses = np.load(npy)
             t = poses[:, :3, 3]
-            ta = align(t, gt_t, args.align) if gt_t is not None else t
+            ids_path = Path(str(base) + ".ids.npy")
+            if gt_t is not None and ids_path.exists():
+                ids = np.load(ids_path).astype(int)
+                gt_sub = gt_t[ids]
+            elif gt_t is not None:
+                gt_sub = gt_t[:len(t)]
+            else:
+                gt_sub = None
+            ta = align(t, gt_sub, args.align) if gt_sub is not None else t
             per_method[m] = ta
-            err = np.linalg.norm(ta - gt_t[:len(ta)], axis=1) if gt_t is not None else None
+            err = np.linalg.norm(ta - gt_sub[:len(ta)], axis=1) if gt_sub is not None else None
             report[m] = {"n": int(len(t)), "ate": float(err.mean()) if err is not None else None}
 
             raw = Path(str(base) + ".raw.npz")
@@ -229,7 +243,7 @@ def main(argv=None) -> int:
                 if xyz is not None:
                     write_ply(out / f"{scene}_{m}_points.ply", xyz, rgb)
                     render_points(out / f"{scene}_{m}_points.png", xyz, rgb,
-                                  f"{scene} · {m} · {len(xyz)} pts (VGGT world_points)")
+                                  f"{scene} · {m} · {len(xyz)} pts ({m} world_points)")
                     report[m]["points"] = int(len(xyz))
                     print(f"  {m}: {len(xyz)} pts -> ply/png")
 

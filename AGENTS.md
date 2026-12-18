@@ -21,7 +21,7 @@
 - conda env：`~/miniconda3/envs/track2`（python 3.11）。`conda activate track2` 后才有 numpy/scipy/torch。
 - **huggingface.co 在本机网络下不可达**，所有权重下载前必须
   `export HF_ENDPOINT=https://hf-mirror.com`，否则会卡在 connect。
-- `github.com` / `pypi.org` 可达；torch 用 `--index-url https://download.pytorch.org/whl/cu126`。
+- `github.com` / `pypi.org` 可达；torch 用 `--index-url https://download.pytorch.org/whl/cu130`（Blackwell `sm_120` 必需，见 `docs/RUNBOOK.md`）。
 - 集群 4× RTX PRO 5000 72GB，**无 sudo**。任何需要 apt 的操作改用 conda/pip/源码编译到 `$HOME`。
 
 
@@ -29,8 +29,7 @@
 
 - 协议唯一权威：`docs/eval_protocol.yaml`。**不得**为了让结果好看而改 stride / align / scene 列表。
   确实要改 → 先改协议 → 全量重跑 → 在 `docs/CHANGELOG_protocol.md` 记一行原因。
-- 对齐口径：度量集（7-Scenes / TUM / DTU / NRGBD / ETH3D / Oxford Spires）用 `se3`；
-  单目（KITTI / Sintel）用 `sim3`。写错数据集 → 数字作废，必须重跑。
+- 对齐口径（同步 `eval_protocol.yaml` v2.2+）：跨方法位姿主口径统一使用 `sim3`（消除单目尺度自由度对正确重建的惩罚）；`se3` 作为尺度诊断列，报告强制计算并分析 `Δ_scale = ATE_se3 / ATE_sim3`。两者绝不混入同一子表。
 - 位姿一律 **camera-to-world, OpenCV 轴**。模型输出若是 w2c 或 Colmap/Blender 轴，
   在 runner 里转换，**不在**评测脚本里加临时分支。
 - AUC 与 ATE 分开成表，不得同列混排。
@@ -48,8 +47,8 @@
 ## 4. 方法命名（结果表可读性）
 
 `colmap` / `glomap` / `vggt` / `vggt_omega` / `dust3r` / `spann3r` / `cut3r` / `fast3r` / `hloc_roma`；
-消融统一 `vggt_ba_uncond` / `vggt_ba_gated` / `vggt_ba_gated_conf` / `vggt_ba_gated_cauchy` / `vggt_ba_gated_scale`。
-原型（dev-only，不进报告）：`vggt_ba_gated_p3d`（3D 点图重投影残差）、`vggt_ba_gated_lm`（共享 landmark BA）。
+消融统一 `vggt_ba_none` / `vggt_ba_uncond` / `vggt_ba_uncond_cauchy` / `vggt_ba_gated` / `vggt_ba_gated_cauchy` / `vggt_ba_conf_gate` / `vggt_ba_conf_gate_cauchy` / `vggt_ba_uncond_p3d` / `vggt_ba_uncond_p3d_cauchy` / `vggt_ba_gated_p3d_linear` / `vggt_ba_gated_p3d` / `vggt_ba_conf_gate_p3d_linear` / `vggt_ba_conf_gate_p3d`。
+原型（dev-only，不进报告）：`vggt_ba_gated_lm`（共享 landmark BA）。
 新名字先进本文件，再进代码。
 
 

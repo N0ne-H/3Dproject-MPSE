@@ -312,13 +312,47 @@ def fit_gate(feats: np.ndarray, labels: np.ndarray, names: list[str]) -> dict:
     return out
 
 
+def fit_geometric_gate(feats: np.ndarray, target_admit_rate: float = 0.50,
+                       dev_scenes: list[str] | None = None) -> dict:
+    """在 dev 特征上按分位数二分搜索三条件联合门控阈值，使准入率贴近 target_admit_rate。"""
+    feats = np.asarray(feats, dtype=np.float64)
+    lo, hi = 0.0, 0.5
+    best = None
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        mo = float(np.quantile(feats[:, 0], mid))
+        mp = float(np.quantile(feats[:, 1], mid))
+        mr = float(np.quantile(feats[:, 2], 1.0 - mid))
+        admit = (feats[:, 0] >= mo) & (feats[:, 1] >= mp) & (feats[:, 2] <= mr)
+        rate = float(admit.mean())
+        diff = abs(rate - target_admit_rate)
+        if best is None or diff < best[0]:
+            best = (diff, mo, mp, mr, rate)
+        if rate > target_admit_rate:
+            lo = mid
+        else:
+            hi = mid
+    _, mo, mp, mr, rate = best
+    return {
+        "type": "geometric_rules",
+        "min_overlap": mo,
+        "min_parallax": mp,
+        "max_rotation_deg": mr,
+        "target_admit_rate": float(target_admit_rate),
+        "dev_admit_rate": rate,
+        "calibration_split": "dev_only",
+        "dev_scenes": dev_scenes or [],
+        "formula": "(overlap >= min_overlap) & (parallax >= min_parallax) & (rel_rot_deg <= max_rotation_deg)",
+    }
+
+
 def exp_calibration(cfg: dict, l2: dict, data_root: Path, root: Path) -> int:
     rows = root / "results" / "l2_calibration.jsonl"
     align = (cfg.get("scale_policy") or {}).get("primary", "sim3")
     base = l2.get("base_method") or "vggt"
     if base not in REGISTRY:
         base = "vggt"
-    dev_feats, dev_labels = [], []
+    dev_feats, dev_labels, dev_scene_names = [], [], []
     for split in ("dev", "report"):
         for item in l2["data"][split]:
             ds, sc = item["dataset"], item["scene"]
@@ -330,8 +364,6 @@ def exp_calibration(cfg: dict, l2: dict, data_root: Path, root: Path) -> int:
                       f"(run run_l1 --method {base} --save-raw)")
                 continue
             raw = np.load(raw_path)
-            utils = np.load(pred_path.with_suffix(".meta.json").replace(".json", "_ids.npy")) \
-                if False else None  # ids 由 predictions 里的 .ids.npy 提供
             pred = np.load(pred_path)
             gt_full = np.load(scene_dir / "gt_poses.npy")
             ids_path = pred_path.with_suffix(".ids.npy")
@@ -400,6 +432,7 @@ def exp_calibration(cfg: dict, l2: dict, data_root: Path, root: Path) -> int:
             if split == "dev":
                 dev_feats.append(F)
                 dev_labels.append(labels)
+                dev_scene_names.append(f"{ds}/{sc}")
             record(rows, method=f"{base}_calib", dataset=ds, scene=sc, n_frames=int(len(pred)),
                    align=align, ate=float(np.median(err_mix)), extra=rec | {
                        "split": split, "n_pairs": len(F), "tau_deg": tau,
@@ -410,23 +443,16 @@ def exp_calibration(cfg: dict, l2: dict, data_root: Path, root: Path) -> int:
 
     if dev_feats:
         F = np.vstack(dev_feats)
-        y = np.concatenate(dev_labels)
-        if y.min() != y.max():
-            gate = fit_gate(F, y, ["overlap", "parallax", "rotation"])
-            gate.update({"calibration_split": "dev_only",
-                         "labels": "pair error <= 80th pct within dev scene (good=1)",
-                         "formula": "sigmoid(w_overlap*z_overlap + w_parallax*z_parallax"
-                                    " + w_rotation*z_rotation + bias)",
-                         "tau_g": 0.5})
-            out = root / "configs" / "gate_thresholds.yaml"
-            try:
-                import yaml
-                out.write_text(yaml.safe_dump(gate, sort_keys=False, allow_unicode=True),
-                               encoding="utf-8")
-            except ImportError:
-                out.write_text(json.dumps(gate, indent=2), encoding="utf-8")
-            print(f"[gate] wrote {out}")
-            record(rows, method=f"{base}_gate", dataset="-", scene="-", extra=gate)
+        gate = fit_geometric_gate(F, target_admit_rate=0.50, dev_scenes=dev_scene_names)
+        out = root / "configs" / "gate_thresholds.yaml"
+        try:
+            import yaml
+            out.write_text(yaml.safe_dump(gate, sort_keys=False, allow_unicode=True),
+                           encoding="utf-8")
+        except ImportError:
+            out.write_text(json.dumps(gate, indent=2), encoding="utf-8")
+        print(f"[gate] wrote {out} (dev_admit_rate={gate['dev_admit_rate']:.3f})")
+        record(rows, method=f"{base}_gate", dataset="-", scene="-", extra=gate)
     else:
         print("[gate] no dev pairs -> configs/gate_thresholds.yaml not written")
     return 0

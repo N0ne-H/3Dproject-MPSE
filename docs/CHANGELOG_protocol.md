@@ -5,6 +5,23 @@
 
 ---
 
+## v2.3 — 2026-12-18（如实记录各模型原生推理分辨率；同步 L3 几何规则门控与 12 格对称消融）
+
+### 改了什么
+
+| 项 | v2.2 | v2.3 |
+|---|---|---|
+| `global.input_resolution_policy` | 统一写 `image_short_side: 518` | **按实测记录原生分辨率**：`vggt=[392, 518]`、`vggt_omega=[368, 480]`、`colmap=[480, 640]` |
+| `L3 gate` | 早期有方向 bug 的 logistic 门控（dev_scenes 仅 TUM） | **dev-only `geometric_rules`**（在 `7scenes/chess` + `tum_rgbd/fr2_desk` 上二分标定，主表完全隔离 dev） |
+| `L3 variants` | 7 个非对称变体 | **12 格全对称控制变量矩阵**（`{depth, p3d} × {uncond, gated, conf_gate} × {linear, cauchy}`）+ `none` 基线 |
+
+### 影响
+
+- 本次仅修正协议文本与工程实际的一致性，不改变数据集划分、对齐主口径（`sim3`）与采样步长，**不作废任何 L1/L2/L3 历史有效数字**。
+- L3 门控 BA 的所有主表与图表按 `extra.gate_type == "geometric_rules"` 过滤，保证消融比较严格基于无泄漏的新门控与已修复的 Jacobian/init bug 代码。
+
+---
+
 ## v2.2 — 2026-11-29（7scenes 解封；stride 改为自适应）
 
 ### 改了什么

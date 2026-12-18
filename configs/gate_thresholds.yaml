@@ -1,15 +1,11 @@
-w_overlap: -0.9335456660115886
-w_parallax: 3.272054810617905
-w_rotation: 0.7334782402849042
-mu_overlap: 0.7227545891608386
-mu_parallax: 0.102415065334423
-mu_rotation: 6.940981247077696
-sd_overlap: 0.14193288561982356
-sd_parallax: 0.15927350024922537
-sd_rotation: 8.602643507018572
-bias: 2.2462158436749196
+type: geometric_rules
+min_overlap: 0.47884615384615387
+min_parallax: 0.042186826388129144
+max_rotation_deg: 19.90627906959795
+target_admit_rate: 0.5
+dev_admit_rate: 0.5028409090909091
 calibration_split: dev_only
-labels: pair error <= 80th pct within dev scene (good=1)
-formula: sigmoid(w_overlap*z_overlap + w_parallax*z_parallax + w_rotation*z_rotation + bias)
-  w_overlap 取反：dev 场景上 overlap 与 err_mix 正相关（近重复帧误差大），正权重会放过坏 pair
-tau_g: 0.99
+dev_scenes:
+- tum_rgbd/rgbd_dataset_freiburg2_desk
+- 7scenes/chess
+formula: (overlap >= min_overlap) & (parallax >= min_parallax) & (rel_rot_deg <= max_rotation_deg)

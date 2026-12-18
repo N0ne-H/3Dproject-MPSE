@@ -1,42 +1,65 @@
-# L3 门控 BA 精化 + 6 行消融（方案 §5.3）
-# 变体 1 的负结果（无条件 BA 会崩）是必做项，不许砍。
+# L3 门控 BA 精化 + 2×3×2 全对称控制变量矩阵
+# 变体 uncond 的负结果（无条件线性 BA 会崩）是必报项，不许砍。
 stage: l3_ablation
 seed: 0
 
 inputs:
   poses: predictions/{base_method}/{dataset}/{scene}.npy
-  depth: predictions/{base_method}/{dataset}/{scene}_depth.npy
-  conf:  predictions/{base_method}/{dataset}/{scene}_conf.npy
-  intrinsics: data/{dataset}/{scene}/meta.json
+  depth: predictions/{base_method}/{dataset}/{scene}.raw.npz
+  conf:  predictions/{base_method}/{dataset}/{scene}.raw.npz
+  intrinsics: predictions/{base_method}/{dataset}/{scene}.meta.json
 
-base_method: vggt_omega
+base_methods: [vggt, vggt_omega]
 
 gate:
-  params_from: configs/gate_thresholds.yaml     # 只能来自 L2#4 的 dev 结论
-  formula: "g(i,j) = sigmoid(w_o*z(overlap) + w_p*z(parallax) + w_r*z(-rel_rot))"
+  type: geometric_rules
+  params_from: configs/gate_thresholds.yaml     # 仅在 dev_scenes 上二分标定（target_admit_rate=0.50）
+  formula: "(overlap >= min_overlap) & (parallax >= min_parallax) & (rel_rot_deg <= max_rotation_deg)"
   clip: [0.0, 1.0]
 
 optimizer:
-  residual: ["reprojection", "depth_consistency"]
-  weight: "g(i,j) * conf"
-  params: "per_frame_se3_delta"        # 变体 5 额外开 per-frame scale s_i
+  residual_modes: ["depth_consistency", "pointmap3d"]
+  gate_modes: ["uncond", "gated", "conf_gate"]
+  loss_modes: ["linear", "cauchy"]
+  params: "per_frame_se3_delta"
+  prior_weight: 0.1
   gauge: "fix_frame_0"
-  solver: {lib: scipy.optimize.least_squares, method: trf, loss: cauchy, max_nfev: 200}
+  solver: {lib: scipy.optimize.least_squares, method: trf, max_nfev: 150}
 
 variants:
-  - {id: 0, name: vggt_ba_none,           desc: "无精化（基线）"}
-  - {id: 1, name: vggt_ba_uncond,         desc: "无条件 BA —— 复现 GeoCond 的 collapse", must_run: true}
-  - {id: 2, name: vggt_ba_gated,          desc: "+ 门控"}
-  - {id: 3, name: vggt_ba_gated_conf,     desc: "+ confidence 加权（预期不够）"}
-  - {id: 4, name: vggt_ba_gated_cauchy,   desc: "+ 鲁棒核"}
-  - {id: 5, name: vggt_ba_gated_scale,    desc: "+ 每帧尺度 s_i"}
-  - {id: 6, name: vggt_ba_gated_init_b,   desc: "初值 A（绝对）vs B（current-centric 组合）"}
+  - {id: 0,  name: vggt_ba_none,                 residual: none,   gate: none,      loss: none,   desc: "无精化（基线）"}
+  - {id: 1,  name: vggt_ba_uncond,               residual: depth,  gate: uncond,    loss: linear, desc: "depth + 无门控 + linear —— 复现 collapse", must_run: true}
+  - {id: 2,  name: vggt_ba_uncond_cauchy,        residual: depth,  gate: uncond,    loss: cauchy, desc: "depth + 无门控 + cauchy"}
+  - {id: 3,  name: vggt_ba_gated,                residual: depth,  gate: gated,     loss: linear, desc: "depth + 几何门控 + linear"}
+  - {id: 4,  name: vggt_ba_gated_cauchy,         residual: depth,  gate: gated,     loss: cauchy, desc: "depth + 几何门控 + cauchy"}
+  - {id: 5,  name: vggt_ba_conf_gate,            residual: depth,  gate: conf_gate, loss: linear, desc: "depth + 置信度门控 + linear"}
+  - {id: 6,  name: vggt_ba_conf_gate_cauchy,     residual: depth,  gate: conf_gate, loss: cauchy, desc: "depth + 置信度门控 + cauchy"}
+  - {id: 7,  name: vggt_ba_uncond_p3d,           residual: p3d,    gate: uncond,    loss: linear, desc: "p3d + 无门控 + linear"}
+  - {id: 8,  name: vggt_ba_uncond_p3d_cauchy,    residual: p3d,    gate: uncond,    loss: cauchy, desc: "p3d + 无门控 + cauchy"}
+  - {id: 9,  name: vggt_ba_gated_p3d_linear,     residual: p3d,    gate: gated,     loss: linear, desc: "p3d + 几何门控 + linear"}
+  - {id: 10, name: vggt_ba_gated_p3d,            residual: p3d,    gate: gated,     loss: cauchy, desc: "p3d + 几何门控 + cauchy（主方案）"}
+  - {id: 11, name: vggt_ba_conf_gate_p3d_linear, residual: p3d,    gate: conf_gate, loss: linear, desc: "p3d + 置信度门控 + linear"}
+  - {id: 12, name: vggt_ba_conf_gate_p3d,        residual: p3d,    gate: conf_gate, loss: cauchy, desc: "p3d + 置信度门控 + cauchy"}
 
 evaluation:
-  splits: {dev: [7scenes/chess, dtu/scan24], test: [7scenes/fire, 7scenes/heads, tum_rgbd/freiburg1]}
-  metrics: [ate, rpe_t, rpe_r, auc5, auc15, auc30]
-  collapse_check: "ATE(test) > 5x ATE(variant 0) => 判定 collapse，必须如实报告"
+  splits:
+    dev:
+      - 7scenes/chess
+      - tum_rgbd/rgbd_dataset_freiburg2_desk
+    report:
+      - 7scenes/fire
+      - 7scenes/heads
+      - 7scenes/office
+      - 7scenes/pumpkin
+      - 7scenes/redkitchen
+      - 7scenes/stairs
+      - tum_rgbd/rgbd_dataset_freiburg1_xyz
+      - tum_rgbd/rgbd_dataset_freiburg2_xyz
+      - tum_rgbd/rgbd_dataset_freiburg3_long_office_household
+  align: sim3
+  metrics: [ate, rpe_t, rpe_r, auc5, auc15, auc30, runtime_s]
+  collapse_check: "ATE(test) > 5x ATE(none) => 判定 collapse，必须如实报告"
 
 output:
   file: results/l3_ablation.jsonl
-  figure: fig_gate_before_after   # 每帧对 |err_before| vs |err_after| 散点，对角线 = 无改善
+  figure: fig1_l3_ablation

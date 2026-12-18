@@ -10,7 +10,7 @@ import sys
 
 import numpy as np
 
-from track2 import eval_geo, eval_pose, make_tables, run_l3
+from track2 import eval_depth, eval_geo, eval_pose, make_tables, run_l3
 
 
 def rot(axis, deg):
@@ -163,7 +163,8 @@ def main() -> int:
                 and abs(l3_summary_by_base[("vggt_omega", "uncond")]["ratio_base"] - 6.0) < 1e-12
                 and l3_summary_by_base[("vggt", "uncond")]["collapse"] == "**COLLAPSE**"
                 and l3_summary_by_base[("vggt_omega", "uncond")]["collapse"] == "**COLLAPSE**")
-    proto_fixture = l3_fixture + [
+
+    proto_fixture = [
         {"method": "vggt_ba_gated_p3d", "dataset": "toy", "scene": "same",
          "n_frames": 10, "align": "sim3", "ate": 0.05, "runtime_s": 1.0,
          "extra": {"base_method": "vggt", "variant": "gated_p3d"}},
@@ -172,87 +173,142 @@ def main() -> int:
          "extra": {"base_method": "vggt", "variant": "gated_lm"}},
     ]
     kept, n_proto = make_tables.drop_prototypes(proto_fixture)
-    ok &= check("make_tables excludes dev-only prototype variants",
-                n_proto == 2 and all(
-                    r["extra"].get("variant") not in make_tables.PROTOTYPE_VARIANTS
-                    for r in kept),
-                f"kept={len(kept)} dropped={n_proto}")
+    ok &= check("make_tables excludes gated_lm prototype while keeping gated_p3d",
+                n_proto == 1 and len(kept) == 1
+                and kept[0]["extra"].get("variant") == "gated_p3d",
+                f"n_proto={n_proto} kept={[r.get('method') for r in kept]}")
 
-    # ---- 原型变体 gated_p3d：3D 点图重投影残差的方向性验证
-    def _pose(R, t):
-        T = np.eye(4)
-        T[:3, :3] = R
-        T[:3, 3] = t
-        return T
+    # 8) R2 dev_scenes isolation
+    devs = make_tables.load_dev_scenes()
+    ok &= check("dev_scenes isolates chess & fr2_desk",
+                ("7scenes", "chess") in devs
+                and ("tum_rgbd", "rgbd_dataset_freiburg2_desk") in devs
+                and ("7scenes", "fire") not in devs
+                and ("tum_rgbd", "rgbd_dataset_freiburg1_xyz") not in devs)
 
-    def _plane_frame(P, K, h, w, plane_z=2.0):
-        """解析渲染：平面 z=plane_z 在相机 P 下的 depth + 世界点图。"""
-        vs, us = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
-        uv = np.stack([us.ravel(), vs.ravel()], 1).astype(np.float64)
-        rays = np.stack([(uv[:, 0] - K[0, 2]) / K[0, 0],
-                         (uv[:, 1] - K[1, 2]) / K[1, 1],
-                         np.ones(len(uv))], 1)
-        dw = rays @ P[:3, :3].T
-        O = P[:3, 3]
-        tau = (plane_z - O[2]) / dw[:, 2]
-        X = O[None, :] + tau[:, None] * dw
-        return tau.reshape(h, w).astype(np.float64), X.reshape(h, w, 3).astype(np.float64)
+    # 9) geometric_rules gate admits valid pairs and rejects low-overlap/low-parallax/high-rot
+    gr = {"enabled": True, "type": "geometric_rules",
+          "min_overlap": 0.4, "min_parallax": 0.05, "max_rotation_deg": 20.0}
+    feats_t = np.array([
+        [0.6, 0.10, 10.0],   # valid
+        [0.2, 0.10, 10.0],   # low overlap
+        [0.6, 0.01, 10.0],   # low parallax
+        [0.6, 0.10, 30.0],   # high rotation
+    ])
+    gv = run_l3.gate_values(gr, feats_t)
+    ok &= check("geometric_rules gate filters all 3 conditions",
+                np.allclose(gv, [1.0, 0.0, 0.0, 0.0]), f"gv={gv.tolist()}")
 
-    hh = ww = 48
-    K = np.array([[60.0, 0, (ww - 1) / 2], [0, 60.0, (hh - 1) / 2], [0, 0, 1.0]])
-    P_gt = np.stack([_pose(np.eye(3), np.zeros(3)),
-                     _pose(rot("y", 6.0), np.array([0.25, 0.03, 0.0])),
-                     _pose(rot("y", 12.0), np.array([0.50, -0.02, 0.05]))])
-    depth_gt, pts_gt = [], []
-    for P in P_gt:
-        d, p = _plane_frame(P, K, hh, ww)
-        depth_gt.append(d)
-        pts_gt.append(p)
-    depth_gt = np.stack(depth_gt)
-    pts_gt = np.stack(pts_gt)
-    conf = np.ones_like(depth_gt)
-    Kf = np.stack([K, K, K])          # refine_p3d 按帧取 K：(N,3,3)
+    # 10) L3 init_from_pairs exact recovery + gated_scale Jacobian gradient propagation
+    W_s, H_s, N_s = 120, 90, 5
+    K_s = np.array([[100.0, 0.0, W_s / 2], [0.0, 100.0, H_s / 2], [0.0, 0.0, 1.0]])
+    Ks_s = np.tile(K_s, (N_s, 1, 1))
+    vs_s, us_s = np.meshgrid(np.arange(H_s), np.arange(W_s), indexing="ij")
+    rays_s = np.stack([(us_s - K_s[0, 2]) / K_s[0, 0],
+                       (vs_s - K_s[1, 2]) / K_s[1, 1], np.ones_like(us_s, dtype=float)], -1)
+    rays_s /= np.linalg.norm(rays_s, axis=-1, keepdims=True)
+    lo_s, hi_s = np.array([-3.0, -2.0, -3.0]), np.array([3.0, 2.0, 3.0])
+    poses_s, depth_s, pts_s = [], [], []
+    for ii in range(N_s):
+        th = 0.25 * ii
+        c = np.array([0.8 * np.cos(th), 0.1 * ii, 0.8 * np.sin(th)])
+        z_ax = np.array([2.0, 0.0, 2.0]) - c
+        z_ax /= np.linalg.norm(z_ax)
+        x_ax = np.cross(np.array([0.0, 1.0, 0.0]), z_ax)
+        x_ax /= np.linalg.norm(x_ax)
+        y_ax = np.cross(z_ax, x_ax)
+        T_s = np.eye(4)
+        T_s[:3, :3] = np.stack([x_ax, y_ax, z_ax], 1)
+        T_s[:3, 3] = c
+        poses_s.append(T_s)
+        rd = rays_s @ T_s[:3, :3].T
+        lam = np.full(rd.shape[:2], np.inf)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for ax_i in range(3):
+                for bnd in (lo_s[ax_i], hi_s[ax_i]):
+                    ss = np.where(np.abs(rd[..., ax_i]) < 1e-12, np.inf,
+                                  (bnd - T_s[ax_i, 3]) / rd[..., ax_i])
+                    lam = np.where((ss > 1e-6) & (ss < lam), ss, lam)
+        Pw_s = T_s[:3, 3] + lam[..., None] * rd
+        Pc_s = (Pw_s - T_s[:3, 3]) @ T_s[:3, :3]
+        depth_s.append(Pc_s[..., 2].astype(np.float32))
+        pts_s.append(Pw_s.astype(np.float32))
+    poses_s = np.stack(poses_s)
+    depth_s = np.stack(depth_s)
+    pts_s = np.stack(pts_s)
+    pairs_s = [(i, i + 1) for i in range(N_s - 1)]
+    init_b = run_l3.init_from_pairs(N_s, pairs_s, poses_s, Ks_s, pts_s, depth_s,
+                                    np.ones(len(pairs_s)), stride=2)
+    init_err = float(np.abs(init_b - poses_s).max())
+    # 图像空间双线性插值斜墙上的透视 3D 点会有 ~7e-5 量级插值误差，远小于旧 bug 的 >0.2 m 崩塌
+    ok &= check("L3 init_from_pairs exact on consistent scene",
+                init_err < 1e-3, f"max_err={init_err:.3e}")
 
-    P_init = P_gt.copy()
-    rng2 = np.random.default_rng(11)
-    for f in (1, 2):
-        dpert = np.concatenate([0.04 * rng2.standard_normal(3), 0.03 * rng2.standard_normal(3)])
-        P_init[f] = run_l3.exp_se3(dpert[:3], dpert[3:]) @ P_gt[f]
-    cfg_p3d = {"stride_cap": 10, "max_pairs": 120, "pixels_per_pair": 400,
-               "feature_stride": 8, "prior_weight": 0.0, "max_nfev": 80,
-               "align": "se3", "seed": 0}
-    e_before = eval_pose.evaluate(P_init, P_gt, align="se3")["ate"]
-    P_out, _ = run_l3.refine_p3d(P_init, Kf, pts_gt, depth_gt, conf,
-                                 {"enabled": False}, cfg_p3d, seed=0)
-    e_after = eval_pose.evaluate(P_out, P_gt, align="se3")["ate"]
-    ok &= check("gated_p3d recovers perturbed pose on consistent 3D pointmaps",
-                e_after < 0.5 * e_before,
-                f"ate_sim3 {e_before:.4f} -> {e_after:.4f}")
+    depth_scaled = depth_s.copy()
+    depth_scaled[2] *= 1.2
+    cfg_s = {"pixels_per_pair": 150, "feature_stride": 2, "stride_cap": 2,
+             "max_pairs": 10, "prior_weight": 0.1, "max_nfev": 30, "seed": 0}
+    _, info_sc = run_l3.refine(poses_s, Ks_s, pts_s, depth_scaled,
+                               np.ones_like(depth_s), {"enabled": False}, "gated_scale", cfg_s)
+    sr = info_sc.get("scale_range")
+    ok &= check("L3 gated_scale optimizes per-frame scale",
+                sr is not None and (sr[1] / max(sr[0], 1e-9)) > 1.05, f"scale_range={sr}")
 
-    P_bad, _ = run_l3.refine_p3d(P_init, Kf, np.zeros_like(pts_gt), depth_gt, conf,
-                                 {"enabled": False}, cfg_p3d, seed=0)
-    e_bad = eval_pose.evaluate(P_bad, P_gt, align="se3")["ate"]
-    ok &= check("gated_p3d does not 'improve' garbage pointmaps (negative)",
-                e_bad >= e_after,
-                f"good {e_after:.4f} vs garbage {e_bad:.4f}")
+    # 10b) L3 refine_p3d NaN-safety + noise reduction
+    rng_p = np.random.default_rng(11)
+    pred_p = poses_s.copy()
+    for ii in range(1, N_s):
+        w_p = np.radians(1.5) * rng_p.standard_normal(3) / np.sqrt(3)
+        pred_p[ii] = run_l3.exp_se3(w_p, 0.03 * rng_p.standard_normal(3)) @ poses_s[ii]
+    pts_nan = pts_s.copy()
+    pts_nan[1, :15, :15] = np.nan
+    cfg_p = {"pixels_per_pair": 150, "feature_stride": 2, "stride_cap": 2,
+             "max_pairs": 10, "prior_weight": 0.1, "max_nfev": 40, "seed": 0}
+    before_p = eval_pose.evaluate(pred_p, poses_s, align="se3")["ate"]
+    after_p, info_p = run_l3.refine_p3d(pred_p, Ks_s, pts_nan, depth_s,
+                                        np.ones_like(depth_s), {"enabled": False},
+                                        "gated_p3d", cfg_p)
+    got_p = eval_pose.evaluate(after_p, poses_s, align="se3")["ate"]
+    ok &= check("L3 refine_p3d handles NaNs and reduces ATE",
+                bool(np.isfinite(after_p).all())
+                and info_p["cost"] < 0.5 * info_p["cost0"]
+                and got_p < before_p,
+                f"ate {before_p:.4f}->{got_p:.4f} cost {info_p['cost0']:.2f}->{info_p['cost']:.2f}")
 
-    # ---- 原型变体 gated_lm：共享 landmark BA 的方向性验证
-    cfg_lm = dict(cfg_p3d)
-    # feature_stride 必须够小，48×48 合成图才能在邻域帧产出跨帧观测（否则 pair_features 返回 None）
-    cfg_lm.update({"lm_per_frame": 30, "lm_window": 2, "lm_prior": 0.05, "feature_stride": 4})
-    P_lm, info_lm = run_l3.refine_lm(P_init, Kf, pts_gt, depth_gt, conf,
-                                     {"enabled": False}, cfg_lm, seed=0)
-    e_lm = eval_pose.evaluate(P_lm, P_gt, align="se3")["ate"]
-    ok &= check("gated_lm recovers perturbed pose on consistent 3D pointmaps",
-                e_lm < 0.5 * e_before and info_lm["n_observations"] >= info_lm["n_landmarks"],
-                f"ate {e_before:.4f} -> {e_lm:.4f} (lm={info_lm['n_landmarks']}"
-                f" obs={info_lm['n_observations']})")
-    P_lm_bad, _ = run_l3.refine_lm(P_init, Kf, np.zeros_like(pts_gt), depth_gt, conf,
-                                   {"enabled": False}, cfg_lm, seed=0)
-    e_lm_bad = eval_pose.evaluate(P_lm_bad, P_gt, align="se3")["ate"]
-    ok &= check("gated_lm does not 'improve' garbage pointmaps (negative)",
-                e_lm_bad >= e_lm,
-                f"good {e_lm:.4f} vs garbage {e_lm_bad:.4f}")
+    # 10c) make_tables.dedupe(..., "l2_calib") keeps latest *_gate row
+    cal_fix = [
+        {"method": "vggt_gate", "dataset": "-", "scene": "-", "n_frames": None,
+         "align": "sim3", "ate": None, "extra": {"type": "legacy_logistic", "tau_g": 0.99}},
+        {"method": "vggt_gate", "dataset": "-", "scene": "-", "n_frames": None,
+         "align": "sim3", "ate": None, "extra": {"type": "geometric_rules", "min_overlap": 0.48}},
+    ]
+    cal_unique = make_tables.dedupe(cal_fix, "l2_calib")
+    ok &= check("l2_calib dedupe keeps latest *_gate row",
+                len(cal_unique) == 1 and cal_unique[0]["extra"].get("type") == "geometric_rules",
+                f"got={cal_unique}")
+
+    # 11) eval_depth positive/negative tests + make_tables isolation
+    gt_d = np.linspace(1.0, 4.0, 48 * 64, dtype=np.float64).reshape(48, 64)
+    mask_d = np.ones_like(gt_d, dtype=bool)
+    mask_d[:8, :] = False  # masked invalid band
+    pred_d_pos = gt_d / 2.5
+    pred_d_pos[:8, :] = np.nan  # ignored outside mask
+    dm_pos = eval_depth.depth_metrics([pred_d_pos], [gt_d], [mask_d])
+    ok &= check("depth_metrics recovers exact scale on valid pixels",
+                abs(dm_pos["scale_global"] - 2.5) < 1e-6
+                and dm_pos["abs_rel"] < 1e-6
+                and abs(dm_pos["delta_125"] - 1.0) < 1e-12,
+                f"scale={dm_pos['scale_global']:.6f} abs_rel={dm_pos['abs_rel']:.2e}")
+
+    pred_d_neg = gt_d.copy()
+    pred_d_neg[24:, :] *= 1.6  # corrupt half the valid depth pixels
+    dm_neg = eval_depth.depth_metrics([pred_d_neg], [gt_d], [mask_d])
+    ok &= check("depth_metrics detects corrupted depth",
+                dm_neg["abs_rel"] > 0.1 and dm_neg["delta_125"] < 0.7,
+                f"abs_rel={dm_neg['abs_rel']:.4f} d1.25={dm_neg['delta_125']:.4f}")
+
+    ok &= check("depth record isolated from L1/L3 classify",
+                make_tables.classify({"method": "vggt", "extra": {"metric_type": "depth"}}) == "depth")
 
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1

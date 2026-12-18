@@ -235,6 +235,23 @@ def main(argv=None) -> int:
         if ids.min() < 0 or ids.max() >= n_gt_full:
             raise SystemExit(f"--pred-ids out of range [0,{n_gt_full})")
         gt = gt[ids]
+    runtime_s = args.runtime_s
+    peak_vram_gb = args.peak_vram_gb
+    meta_extra = {}
+    meta_path = args.pred.with_suffix(".meta.json")
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+        if runtime_s is None and meta.get("runtime_s") is not None:
+            runtime_s = float(meta["runtime_s"])
+        if peak_vram_gb is None and meta.get("peak_vram_gb") is not None:
+            peak_vram_gb = float(meta["peak_vram_gb"])
+        for k in ("input_res", "registration_rate"):
+            if meta.get(k) is not None:
+                meta_extra[k] = meta[k]
+
     metrics = evaluate(pred, gt, align=args.align, max_pairs=args.max_pairs, seed=args.seed)
     record = {
         "method": args.method, "dataset": args.dataset, "scene": args.scene,
@@ -242,13 +259,13 @@ def main(argv=None) -> int:
         "ate": metrics["ate"], "rpe_t": metrics["rpe_t"], "rpe_r": metrics["rpe_r"],
         "auc5": metrics["auc5"], "auc15": metrics["auc15"], "auc30": metrics["auc30"],
         "cd_acc": None, "cd_comp": None, "cd_overall": None,
-        "runtime_s": args.runtime_s, "peak_vram_gb": args.peak_vram_gb,
-        "extra": metrics["extra"] | {"n_pairs": metrics["n_pairs"],
-                                     "n_gt_total": int(n_gt_full),
-                                     "ate_median": metrics["ate_median"],
-                                     "ate_max": metrics["ate_max"],
-                                     "rpe_t_mean": metrics["rpe_t_mean"],
-                                     "rpe_r_mean": metrics["rpe_r_mean"]},
+        "runtime_s": runtime_s, "peak_vram_gb": peak_vram_gb,
+        "extra": metrics["extra"] | meta_extra | {"n_pairs": metrics["n_pairs"],
+                                                  "n_gt_total": int(n_gt_full),
+                                                  "ate_median": metrics["ate_median"],
+                                                  "ate_max": metrics["ate_max"],
+                                                  "rpe_t_mean": metrics["rpe_t_mean"],
+                                                  "rpe_r_mean": metrics["rpe_r_mean"]},
     }
     if args.json or not args.out:
         print(json.dumps(record, ensure_ascii=False, indent=2))

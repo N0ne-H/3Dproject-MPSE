@@ -29,7 +29,7 @@ L3_COLS = ["base_method", "method", "dataset", "scene", "n_frames", "align", "at
 PRIMARY_ALIGN = "sim3"
 
 # dev-only 原型变体：只为验证方向，不进报告表（见 AGENTS.md §4）
-PROTOTYPE_VARIANTS = {"gated_p3d", "gated_lm"}
+PROTOTYPE_VARIANTS = {"gated_lm"}
 
 # 协议里的基线方法白名单（顺序即报告里的呈现顺序）
 L1_METHODS = ["colmap", "glomap", "vggsfm", "vggt", "vggt_omega", "dust3r", "spann3r",
@@ -70,6 +70,24 @@ def md_table(cols: list[str], rows: list[dict]) -> str:
     return "\n".join([head, sep, *body])
 
 
+def load_dev_scenes(proto_path: Path = Path("docs/eval_protocol.yaml")) -> set[tuple[str, str]]:
+    """从评测协议读取 dev_scenes；这些场景只用于标定，严禁混入报告主表。"""
+    fallback = {("7scenes", "chess"), ("tum_rgbd", "rgbd_dataset_freiburg2_desk")}
+    if not proto_path.exists():
+        return fallback
+    try:
+        import yaml
+        proto = yaml.safe_load(proto_path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return fallback
+    devs: set[tuple[str, str]] = set()
+    for ds, spec in (proto.get("datasets") or {}).items():
+        if isinstance(spec, dict):
+            for sc in spec.get("dev_scenes") or []:
+                devs.add((str(ds), str(sc)))
+    return devs or fallback
+
+
 def key(r: dict):
     return (r.get("dataset") or "-", r.get("scene") or "-", r.get("n_frames") or 0,
             r.get("align") or "-")
@@ -88,6 +106,8 @@ def classify(r: dict) -> str:
     m = str(r.get("method") or "")
     if r.get("cd_overall") is not None:
         return "geo"
+    if ex.get("metric_type") == "depth":
+        return "depth"
     if m.startswith("vggt_ba") or "variant" in ex:
         return "l3"
     if ex.get("sampling"):
@@ -118,6 +138,10 @@ def dedupe(rows: list[dict], tag: str) -> list[dict]:
         if tag == "l3":
             if r.get("runtime_s") is not None or cur.get("runtime_s") is None:
                 best[k] = r
+        elif tag == "l2_calib" and str(r.get("method") or "").endswith("_gate"):
+            best[k] = r
+        elif tag == "depth":
+            best[k] = r
         elif cur.get("runtime_s") is None and r.get("runtime_s") is not None:
             best[k] = r
     if dropped:
@@ -171,11 +195,31 @@ def main(argv=None) -> int:
     for k in fam:
         fam[k] = dedupe(fam[k], k)
 
+    dev_scenes = load_dev_scenes()
     pose = fam["l1"]
+    pose_dev = [r for r in pose if (r.get("dataset"), r.get("scene")) in dev_scenes]
+    pose_report = [r for r in pose if (r.get("dataset"), r.get("scene")) not in dev_scenes]
+    depth_rows = fam["depth"]
+    depth_dev = [r for r in depth_rows if (r.get("dataset"), r.get("scene")) in dev_scenes]
+    depth_report = [r for r in depth_rows if (r.get("dataset"), r.get("scene")) not in dev_scenes]
     geo = fam["geo"]
 
+    import statistics
+
+    def _mean(vals):
+        xs = [v for v in vals if v is not None]
+        return statistics.mean(xs) if xs else None
+
+    def _med(vals):
+        xs = [v for v in vals if v is not None]
+        return statistics.median(xs) if xs else None
+
+    def _vmax(vals):
+        xs = [v for v in vals if v is not None]
+        return max(xs) if xs else None
+
     chunks = ["# Auto-generated tables\n",
-              f"source: `{args.results}` — {len(rows)} records",
+              f"source: `{args.results}` — {len(rows)} records (主表已按 R2 规则剔除 dev_scenes)",
               "| 实验族 | 行数 |", "|---|---|"]
     for k in sorted(fam):
         chunks.append(f"| {k} | {len(fam[k])} |")
@@ -185,22 +229,64 @@ def main(argv=None) -> int:
     chunks.append("")
 
     # ---------------------------------------------------------------- L1 主表
-    if pose:
-        by = defaultdict(list)
-        for r in pose:
-            by[key(r)].append(r)
+    if pose_report:
         chunks.append("\n## Table L1: pose 基线主表 (ATE / RPE / AUC)\n")
-        chunks.append(f"\n主口径 `align={PRIMARY_ALIGN}`；`align=se3` 行是诊断列，不与主口径比较。\n")
+        chunks.append(f"\n主口径 `align={PRIMARY_ALIGN}`；`align=se3` 行是诊断列，不与主口径比较；已剔除 `dev_scenes`（见文末附录）。\n")
+
+        l1_grp: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        for r in pose_report:
+            if r.get("align") == PRIMARY_ALIGN:
+                l1_grp[(str(r.get("dataset") or "-"), str(r.get("method") or "-"))].append(r)
+        if l1_grp:
+            l1_sum_rows = []
+            for (ds, m), rs in sorted(l1_grp.items(), key=lambda kv: (kv[0][0], L1_ORDER.get(kv[0][1], 99), kv[0][1])):
+                n_reg = sum(int(r.get("n_frames") or 0) for r in rs)
+                n_in = 0
+                for r in rs:
+                    ex = r.get("extra") or {}
+                    nf = int(r.get("n_frames") or 0)
+                    if ex.get("n_input") is not None:
+                        n_in += int(ex["n_input"])
+                    elif ex.get("registration_rate") and ex["registration_rate"] > 0:
+                        n_in += round(nf / float(ex["registration_rate"]))
+                    else:
+                        n_in += nf
+                l1_sum_rows.append({
+                    "dataset": ds,
+                    "method": m,
+                    "n_scenes": len(rs),
+                    "reg_frames": f"{n_reg}/{n_in}",
+                    "mean_ate_m ↓": _mean([r.get("ate") for r in rs]),
+                    "median_ate_m ↓": _med([r.get("ate") for r in rs]),
+                    "mean_rpe_t_m ↓": _mean([r.get("rpe_t") for r in rs]),
+                    "mean_rpe_r_deg ↓": _mean([r.get("rpe_r") for r in rs]),
+                    "mean_auc5 ↑": _mean([r.get("auc5") for r in rs]),
+                    "mean_auc15 ↑": _mean([r.get("auc15") for r in rs]),
+                    "mean_auc30 ↑": _mean([r.get("auc30") for r in rs]),
+                    "mean_runtime_s ↓": _mean([r.get("runtime_s") for r in rs]),
+                    "peak_vram_gb ↓": _vmax([r.get("peak_vram_gb") for r in rs]),
+                })
+            chunks.append(f"\n### Table L1-summary: report_scenes 汇总 (align={PRIMARY_ALIGN})\n")
+            chunks.append(md_table(
+                ["dataset", "method", "n_scenes", "reg_frames", "mean_ate_m ↓",
+                 "median_ate_m ↓", "mean_rpe_t_m ↓", "mean_rpe_r_deg ↓",
+                 "mean_auc5 ↑", "mean_auc15 ↑", "mean_auc30 ↑",
+                 "mean_runtime_s ↓", "peak_vram_gb ↓"], l1_sum_rows))
+            chunks.append("")
+
+        by = defaultdict(list)
+        for r in pose_report:
+            by[(r.get("dataset") or "-", r.get("scene") or "-", r.get("align") or "-")].append(r)
         for k in sorted(by):
-            ds, sc, nf, al = k
+            ds, sc, al = k
             tag = "" if al == PRIMARY_ALIGN else "  **[diagnostic, not comparable]**"
-            chunks.append(f"\n### {ds} / {sc} / n_frames={nf} / align={al}{tag}\n")
+            chunks.append(f"\n### {ds} / {sc} / align={al}{tag}\n")
             chunks.append(md_table(POSE_COLS, sorted(
                 by[k], key=lambda r: L1_ORDER.get(str(r.get("method")), 99))))
             chunks.append("")
 
         idx = {}
-        for r in pose:
+        for r in pose_report:
             k2 = (r.get("method"), r.get("dataset"), r.get("scene"), r.get("n_frames"))
             idx.setdefault(k2, {})[r.get("align")] = r
         diag = []
@@ -217,6 +303,56 @@ def main(argv=None) -> int:
             chunks.append("Δ_scale 越大 = 该方法的度量尺度越不可信。这不是误差，是单目重建的自由 gauge。\n")
             chunks.append(md_table(["method", "dataset", "scene", "n_frames", "ate_se3",
                                     "ate_sim3", "delta_scale", "align_scale"], diag))
+
+    # ---------------------------------------------------------------- L1-depth
+    def _depth_detail_row(r: dict) -> dict:
+        ex = r.get("extra") or {}
+        return {
+            "method": r.get("method"),
+            "dataset": r.get("dataset"),
+            "scene": r.get("scene"),
+            "n_frames": ex.get("n_frames_eval") or r.get("n_frames"),
+            "abs_rel ↓": ex.get("abs_rel"),
+            "delta_125 ↑": ex.get("delta_125"),
+            "delta_125_2 ↑": ex.get("delta_125_2"),
+            "rmse_m ↓": ex.get("rmse_m"),
+            "scale_global": ex.get("scale_global"),
+            "abs_rel_per_frame ↓": ex.get("abs_rel_per_frame"),
+        }
+
+    depth_detail_cols = ["method", "dataset", "scene", "n_frames", "abs_rel ↓",
+                         "delta_125 ↑", "delta_125_2 ↑", "rmse_m ↓", "scale_global",
+                         "abs_rel_per_frame ↓"]
+    if depth_report:
+        chunks.append("\n## Table L1-depth: 几何深度精度 (Structure / Depth, report_scenes)\n")
+        chunks.append("单目每场景全局中位数尺度对齐（有效范围 `[0.1, 10.0] m`），评测指标 `AbsRel ↓`、`δ₁.₂₅ ↑`、`δ₁.₂₅² ↑`、`RMSE [m] ↓`；"
+                      "仅使用 `report_scenes`，已按 R2 剔除 `dev_scenes`（见文末附录）。\n")
+        d_grp: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        for r in depth_report:
+            d_grp[(str(r.get("dataset") or "-"), str(r.get("method") or "-"))].append(r)
+        d_sum_rows = []
+        for (ds, m), rs in sorted(d_grp.items(), key=lambda kv: (kv[0][0], L1_ORDER.get(kv[0][1], 99), kv[0][1])):
+            exs = [r.get("extra") or {} for r in rs]
+            d_sum_rows.append({
+                "dataset": ds,
+                "method": m,
+                "n_scenes": len(rs),
+                "mean_abs_rel ↓": _mean([e.get("abs_rel") for e in exs]),
+                "median_abs_rel ↓": _med([e.get("abs_rel") for e in exs]),
+                "mean_delta_125 ↑": _mean([e.get("delta_125") for e in exs]),
+                "mean_delta_125_2 ↑": _mean([e.get("delta_125_2") for e in exs]),
+                "mean_rmse_m ↓": _mean([e.get("rmse_m") for e in exs]),
+            })
+        chunks.append("\n### Table L1-depth-summary: report_scenes 汇总\n")
+        chunks.append(md_table(
+            ["dataset", "method", "n_scenes", "mean_abs_rel ↓", "median_abs_rel ↓",
+             "mean_delta_125 ↑", "mean_delta_125_2 ↑", "mean_rmse_m ↓"], d_sum_rows))
+        chunks.append("\n### Table L1-depth-detail: 逐场景明细\n")
+        chunks.append(md_table(
+            depth_detail_cols,
+            [_depth_detail_row(r) for r in sorted(
+                depth_report, key=lambda r: (str(r.get("dataset")), str(r.get("scene")),
+                                             L1_ORDER.get(str(r.get("method")), 99), str(r.get("method"))))]))
 
     # ---------------------------------------------------------------- L2#1
     vc = fam["l2_viewcount"]
@@ -249,45 +385,125 @@ def main(argv=None) -> int:
 
     # ---------------------------------------------------------------- L2#4
     cal = fam["l2_calib"]
-    if cal:
+    cal_gate = [r for r in cal if str(r.get("method") or "").endswith("_gate")]
+    cal_scenes = [r for r in cal if not str(r.get("method") or "").endswith("_gate")]
+    cal_report = [r for r in cal_scenes if (r.get("dataset"), r.get("scene")) not in dev_scenes]
+    cal_dev = [r for r in cal_scenes if (r.get("dataset"), r.get("scene")) in dev_scenes]
+
+    def _cal_row(r: dict) -> dict:
+        ex = r.get("extra") or {}
+        return {"method": r.get("method"), "dataset": r.get("dataset"),
+                "scene": r.get("scene"), "split": ex.get("split"),
+                "n_pairs": ex.get("n_pairs"),
+                "err_mix_median_deg": r.get("ate"),
+                "conf_rho": ex.get("conf_spearman"),
+                "overlap_rho": ex.get("overlap_spearman"),
+                "parallax_rho": ex.get("parallax_spearman"),
+                "relrot_rho": ex.get("relrot_spearman"),
+                "ause_conf": ex.get("ause_conf"),
+                "ause_overlap": ex.get("ause_overlap")}
+
+    cal_cols = ["method", "dataset", "scene", "split", "n_pairs",
+                "err_mix_median_deg", "conf_rho", "overlap_rho", "parallax_rho",
+                "relrot_rho", "ause_conf", "ause_overlap"]
+    if cal_report or cal_gate:
         chunks.append("\n## Table L2#4: 条件量 / 置信度 与误差的相关性 (calibration)\n")
         chunks.append("`ate` 列在此表**不是轨迹 ATE**，是 pair 混合误差（0.5·rot + 0.5·trans_dir，单位：度）的中位数。"
-                      "ρ 为 Spearman（负数 = 该量越“像坏对”越大，越接近 +1 越好）。\n")
-        out = []
-        for r in cal:
-            ex = r.get("extra") or {}
-            out.append({"method": r.get("method"), "dataset": r.get("dataset"),
-                        "scene": r.get("scene"), "split": ex.get("split"),
-                        "n_pairs": ex.get("n_pairs"),
-                        "err_mix_median_deg": r.get("ate"),
-                        "conf_rho": ex.get("conf_spearman"),
-                        "overlap_rho": ex.get("overlap_spearman"),
-                        "parallax_rho": ex.get("parallax_spearman"),
-                        "relrot_rho": ex.get("relrot_spearman"),
-                        "ause_conf": ex.get("ause_conf"),
-                        "ause_overlap": ex.get("ause_overlap")})
-        chunks.append(md_table(["method", "dataset", "scene", "split", "n_pairs",
-                                "err_mix_median_deg", "conf_rho", "overlap_rho", "parallax_rho",
-                                "relrot_rho", "ause_conf", "ause_overlap"], out))
+                      "ρ 为 Spearman 相关系数：`overlap`/`parallax`/`conf` 为负表示值越大、误差越小；`relrot` 为正表示旋转越大、误差越大。"
+                      "已按 R2 剔除 `dev_scenes`（见文末附录）。\n")
+        if cal_report:
+            out = [_cal_row(r) for r in sorted(
+                cal_report, key=lambda r: (str(r.get("dataset")), str(r.get("scene")), str(r.get("method"))))]
+            chunks.append(md_table(cal_cols, out))
+        if cal_gate:
+            gx = cal_gate[-1].get("extra") or {}
+            chunks.append(
+                "\n> **Active Dev-Only Gate Summary** (`" + str(cal_gate[-1].get("method")) + "`): "
+                f"type=`{gx.get('type', '—')}`, "
+                f"min_overlap={fmt(gx.get('min_overlap'))}, "
+                f"min_parallax={fmt(gx.get('min_parallax'))}, "
+                f"max_rotation_deg={fmt(gx.get('max_rotation_deg'), nd=2)}, "
+                f"dev_admit_rate={fmt(gx.get('dev_admit_rate'), nd=3)}, "
+                f"dev_scenes={gx.get('dev_scenes')}\n"
+            )
 
     # ---------------------------------------------------------------- L3
     l3 = fam["l3"]
-    if l3:
-        chunks.append("\n## Table L3: 门控 BA 消融\n")
+    l3_dev = [r for r in l3 if (r.get("dataset"), r.get("scene")) in dev_scenes]
+    l3_report = [r for r in l3 if (r.get("dataset"), r.get("scene")) not in dev_scenes]
+    if any((r.get("extra") or {}).get("gate_type") == "geometric_rules" for r in l3_report):
+        l3_report = [r for r in l3_report
+                     if (r.get("extra") or {}).get("gate_type") == "geometric_rules"]
+    if l3_report:
+        chunks.append("\n## Table L3: 门控 BA 消融 (report_scenes)\n")
         chunks.append("`ratio_base` = ATE / ATE(同 backbone、同场景 none)；> 5 标记 collapse。"
                       "`runtime_s` 是 BA refine 优化耗时（不含评测）；`peak_vram_gb=0` 表示 CPU 路径。"
-                      "GT 只在评测端出现（`gt_used_in_optimizer=False`）。"
-                      "注意 `g_kept=0` 表示门控（`tau_g` 硬筛）把该场景的 pair 全部剔除，"
-                      "此时 gated 变体只余先验项、退化为 no-op，`ratio_base=1.0` 是「没动过」，"
-                      "不能读成「BA 无害」；这类行需与同场景 `uncond` 一并看。\n")
-        out = summarize_l3(l3)
+                      "GT 只在评测端出现（`gt_used_in_optimizer=False`）；已剔除 `dev_scenes`。\n")
+        out = summarize_l3(l3_report)
+
+        var_order = ["none", "uncond", "uncond_cauchy", "gated", "gated_cauchy",
+                     "conf_gate", "conf_gate_cauchy",
+                     "uncond_p3d", "uncond_p3d_cauchy", "gated_p3d_linear",
+                     "gated_p3d", "conf_gate_p3d_linear", "conf_gate_p3d"]
+        vrank = {v: i for i, v in enumerate(var_order)}
+        grp: dict[tuple, list[dict]] = defaultdict(list)
+        for r in out:
+            ex = r.get("extra") or {}
+            grp[(str(r.get("base_method")), str(ex.get("variant")))].append(r)
+
+        sum_rows = []
+        for (bm, var), rs in sorted(grp.items(), key=lambda kv: (kv[0][0], vrank.get(kv[0][1], 99), kv[0][1])):
+            sum_rows.append({
+                "base_method": bm,
+                "variant": var,
+                "n_scenes": len(rs),
+                "median_ate": _med([r.get("ate") for r in rs]),
+                "median_ratio": _med([r.get("ratio_base") for r in rs]),
+                "collapse_count": sum(1 for r in rs if r.get("collapse") == "**COLLAPSE**"),
+                "median_auc5": _med([r.get("auc5") for r in rs]),
+                "median_auc30": _med([r.get("auc30") for r in rs]),
+                "median_g_kept": _med([r.get("g_kept") for r in rs]),
+                "median_runtime_s": _med([r.get("runtime_s") for r in rs]),
+            })
+        chunks.append("\n### Table L3-summary: 9 个 report 场景中位数汇总\n")
+        chunks.append(md_table(["base_method", "variant", "n_scenes", "median_ate",
+                                "median_ratio", "collapse_count", "median_auc5",
+                                "median_auc30", "median_g_kept", "median_runtime_s"], sum_rows))
+        chunks.append("\n### Table L3-detail: 逐场景明细\n")
         chunks.append(md_table(L3_COLS, sorted(
             out, key=lambda r: (str(r.get("base_method")), str(r.get("dataset")),
-                                str(r.get("scene")), str(r.get("method"))))))
+                                str(r.get("scene")),
+                                vrank.get(str((r.get("extra") or {}).get("variant")), 99),
+                                str(r.get("method"))))))
 
     if geo:
         chunks.append("\n## Table: geometry (DTU protocol)\n")
         chunks.append(md_table(GEO_COLS, sorted(geo, key=lambda r: (r.get("dataset", ""), r["method"]))))
+    else:
+        chunks.append("\n## Table: geometry (DTU protocol)\n")
+        chunks.append("暂无数据：DTU 完整集下载返回 HTTP 404（`eval_protocol.yaml` 中标记为 `blocked`），按评分标准 A2 如实报告，不伪造数据。\n")
+
+    if pose_dev or depth_dev or cal_dev or l3_dev:
+        chunks.append("\n## Appendix: dev_scenes (仅用于门控阈值标定，禁止进入报告主表)\n")
+        if pose_dev:
+            chunks.append("\n### Appendix L1 (dev_scenes)\n")
+            chunks.append(md_table(POSE_COLS, sorted(
+                pose_dev, key=lambda r: (str(r.get("dataset")), str(r.get("scene")),
+                                         str(r.get("align")), L1_ORDER.get(str(r.get("method")), 99)))))
+        if depth_dev:
+            chunks.append("\n### Appendix L1-depth (dev_scenes)\n")
+            chunks.append(md_table(depth_detail_cols, [_depth_detail_row(r) for r in sorted(
+                depth_dev, key=lambda r: (str(r.get("dataset")), str(r.get("scene")),
+                                          L1_ORDER.get(str(r.get("method")), 99), str(r.get("method"))))]))
+        if cal_dev:
+            chunks.append("\n### Appendix L2#4 (dev_scenes)\n")
+            chunks.append(md_table(cal_cols, [_cal_row(r) for r in sorted(
+                cal_dev, key=lambda r: (str(r.get("dataset")), str(r.get("scene")), str(r.get("method"))))]))
+        if l3_dev:
+            chunks.append("\n### Appendix L3 (dev_scenes)\n")
+            chunks.append(md_table(L3_COLS, sorted(
+                summarize_l3(l3_dev), key=lambda r: (str(r.get("base_method")), str(r.get("dataset")),
+                                                     str(r.get("scene")), str(r.get("method"))))))
 
     if fam["other"]:
         chunks.append("\n## Table: 未归类记录（需要人工确认分类规则）\n")
@@ -296,7 +512,7 @@ def main(argv=None) -> int:
 
     if args.latex:
         chunks.append("\n## LaTeX\n")
-        for name, cols, subset in (("pose", POSE_COLS, pose), ("geo", GEO_COLS, geo)):
+        for name, cols, subset in (("pose", POSE_COLS, pose_report), ("geo", GEO_COLS, geo)):
             if not subset:
                 continue
             lines = ["\\begin{tabular}{" + "l" * 3 + "r" * (len(cols) - 3) + "}", "\\toprule",

@@ -3,17 +3,21 @@
 stage: l2_calibration
 seed: 0
 
-# 2026-11-16 变更（CHANGELOG_protocol v2.1）：
-#   dev 由 7scenes/chess + dtu/scan24 改为 tum_rgbd/freiburg2_desk —— 前两者的数据当前拿不到
-#   （7scenes 官方镜像 HTTP 400；DTU 完整集 Rectified/scan24.zip HTTP 404）。
-#   report 保持三条 TUM report 序列，dev 不进主表。
+# 门控阈值只允许在协议指定的两个 dev 场景上标定；report 场景严禁参与阈值选择。
 data:
-  dev:        # 只在这里选阈值
+  dev:        # 只在这里选阈值（TUM fr2_desk + 7-Scenes chess）
     - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg2_desk, align: se3, stride: 10}
+    - {dataset: 7scenes, scene: chess, align: se3}
   report:     # 主表只能用这些
     - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg1_xyz, align: se3, stride: 10}
     - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg2_xyz, align: se3, stride: 10}
     - {dataset: tum_rgbd, scene: rgbd_dataset_freiburg3_long_office_household, align: se3, stride: 10}
+    - {dataset: 7scenes, scene: fire, align: se3}
+    - {dataset: 7scenes, scene: heads, align: se3}
+    - {dataset: 7scenes, scene: office, align: se3}
+    - {dataset: 7scenes, scene: pumpkin, align: se3}
+    - {dataset: 7scenes, scene: redkitchen, align: se3}
+    - {dataset: 7scenes, scene: stairs, align: se3}
 
 conditions:            # 三个几何条件量，逐帧对计算
   overlap:
