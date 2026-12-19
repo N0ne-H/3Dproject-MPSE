@@ -163,6 +163,9 @@ python -m track2.export_view --dataset 7scenes \
 # 4) COLMAP 与 VGGT 点云 Sim(3) 同框叠加对比（TUM-RGBD）
 python -m track2.compare_clouds --dataset tum_rgbd \
     --scenes rgbd_dataset_freiburg1_xyz rgbd_dataset_freiburg2_xyz rgbd_dataset_freiburg3_long_office_household
+
+# 5) 南头古城城门 OOD 实拍 100 帧重建与可视化（COLMAP + VGGT-1B + VGGT-Ω + L3 gated_p3d BA；仅重绘可加 --render-only）
+CUDA_VISIBLE_DEVICES=1 python scripts/run_nantou.py
 ```
 
 各论文基准数字与协议对比请见 [paper_comparison.md](docs/paper_comparison.md)。
@@ -194,6 +197,7 @@ python -m track2.compare_clouds --dataset tum_rgbd \
 | `track2/make_figures.py` | 生成全套 7 张图表：`fig1_l3_ablation`, `fig2_viewcount`, `fig3_scale_diagnosis`, `fig4_frameorder`, **`fig5_pareto_cost`**（精度–耗时–显存 Pareto + L3 加速）, **`fig6_l2_calibration`**（Spearman $\rho$ 与 AUSE）, **`fig7_failure_cases`**（3 类真实失败案例剖析） |
 | `track2/export_view.py`, `track2/compare_clouds.py` | 支持 `--pred-ids` 丢帧对齐与 `NaN` 安全过滤的多视角轨迹图、VGGT / VGGT-$\Omega$ 彩色点云 PLY/PNG 导出与云对齐比较 |
 | `track2/selftest.py`, `scripts/synth_check_l3.py` | 包含正/反例的自动化测试套件（Sim3 尺度、R2 隔离、几何规则门控、`init_from_pairs` 精确恢复、`refine_p3d` `NaN` 安全性与误差下降验证） |
+| `scripts/run_nantou.py` | 南头古城城门（`nantou/gate100`，100 张实拍竖屏照片）OOD 端到端重建、L3 `gated_p3d` BA 精化、COLMAP 伪真值对比与展示图导出（结果存 `docs/figs/nantou/`） |
 
 ---
 

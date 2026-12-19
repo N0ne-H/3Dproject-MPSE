@@ -1,0 +1,171 @@
+{
+  "dataset": "nantou",
+  "scene": "gate100",
+  "n_input": 100,
+  "colmap_ok": true,
+  "methods": {
+    "colmap": {
+      "method": "colmap",
+      "dataset": "nantou",
+      "scene": "gate100",
+      "status": "ok",
+      "runtime_s": 94.12446999549866,
+      "peak_vram_gb": 0.0,
+      "n_registered": 100,
+      "n_input": 100,
+      "registration_rate": 1.0,
+      "n_points": 45459,
+      "input_res": [
+        960,
+        540
+      ],
+      "n_reconstructions": 1
+    },
+    "vggt": {
+      "method": "vggt",
+      "dataset": "nantou",
+      "scene": "gate100",
+      "status": "ok",
+      "runtime_s": 6.232032775878906,
+      "peak_vram_gb": 12.220742656,
+      "n_registered": 100,
+      "n_input": 100,
+      "registration_rate": 1.0,
+      "input_res": [
+        518,
+        294
+      ],
+      "dtype": "bfloat16",
+      "preprocess_note": "portrait full-frame resize 518x294 (mult of 14, no crop/pad)"
+    },
+    "vggt_omega": {
+      "runtime_s": 5.478453636169434,
+      "peak_vram_gb": 11.939032576,
+      "n_registered": 100,
+      "n_input": 100,
+      "registration_rate": 1.0,
+      "input_res": [
+        560,
+        320
+      ],
+      "dtype": "bfloat16",
+      "omega_note": "world_points backprojected from depth+pose; world_points_conf=depth_conf",
+      "method": "vggt_omega",
+      "dataset": "nantou",
+      "scene": "gate100",
+      "pose_convention": "camera_to_world_opencv",
+      "protocol_version": 2,
+      "stride": null,
+      "align": null
+    },
+    "vggt_gated_p3d": {
+      "n_pairs": 120,
+      "g_mean": 0.14166666666666666,
+      "g_kept": 0.14166666666666666,
+      "cost": 59.785259360959294,
+      "cost0": 955.5326636268487,
+      "optimality": 50.751839189322986,
+      "n_eval": 43,
+      "residuals": 20994,
+      "prior_weight": 0.1,
+      "scale_range": null,
+      "residual_mode": "pointmap3d",
+      "loss": "cauchy",
+      "method": "vggt_gated_p3d",
+      "base_method": "vggt",
+      "dataset": "nantou",
+      "scene": "gate100",
+      "n_frames": 100,
+      "runtime_s": 5.643,
+      "peak_vram_gb": 0.0,
+      "cost_drop_pct": 93.74,
+      "gate_type": "geometric_rules"
+    },
+    "vggt_omega_gated_p3d": {
+      "n_pairs": 120,
+      "g_mean": 0.25,
+      "g_kept": 0.25,
+      "cost": 26.407109440082305,
+      "cost0": 853.5479314757226,
+      "optimality": 33.28347383011647,
+      "n_eval": 27,
+      "residuals": 36594,
+      "prior_weight": 0.1,
+      "scale_range": null,
+      "residual_mode": "pointmap3d",
+      "loss": "cauchy",
+      "method": "vggt_omega_gated_p3d",
+      "base_method": "vggt_omega",
+      "dataset": "nantou",
+      "scene": "gate100",
+      "n_frames": 100,
+      "runtime_s": 3.834,
+      "peak_vram_gb": 0.0,
+      "cost_drop_pct": 96.91,
+      "gate_type": "geometric_rules"
+    }
+  },
+  "pseudo_gt_vs_colmap": {
+    "vggt": {
+      "ate_vs_colmap": 0.1525,
+      "rpe_t_vs_colmap": 0.0396,
+      "rpe_r_vs_colmap_deg": 0.5515,
+      "auc5_vs_colmap": 0.4897,
+      "auc15_vs_colmap": 0.7954,
+      "auc30_vs_colmap": 0.8924
+    },
+    "vggt_omega": {
+      "ate_vs_colmap": 0.0425,
+      "rpe_t_vs_colmap": 0.0125,
+      "rpe_r_vs_colmap_deg": 0.2233,
+      "auc5_vs_colmap": 0.6533,
+      "auc15_vs_colmap": 0.8791,
+      "auc30_vs_colmap": 0.9392
+    },
+    "vggt_gated_p3d": {
+      "ate_vs_colmap": 0.1524,
+      "rpe_t_vs_colmap": 0.0397,
+      "rpe_r_vs_colmap_deg": 0.5489,
+      "auc5_vs_colmap": 0.4884,
+      "auc15_vs_colmap": 0.7943,
+      "auc30_vs_colmap": 0.8916
+    },
+    "vggt_omega_gated_p3d": {
+      "ate_vs_colmap": 0.0428,
+      "rpe_t_vs_colmap": 0.0131,
+      "rpe_r_vs_colmap_deg": 0.2224,
+      "auc5_vs_colmap": 0.6505,
+      "auc15_vs_colmap": 0.8778,
+      "auc30_vs_colmap": 0.9385
+    }
+  },
+  "cloud_agreement_vs_colmap": {
+    "vggt": {
+      "nn_median_vs_colmap_units": 0.2549,
+      "nn_p90_vs_colmap_units": 0.4168
+    },
+    "vggt_omega": {
+      "nn_median_vs_colmap_units": 0.0212,
+      "nn_p90_vs_colmap_units": 0.0983
+    },
+    "vggt_gated_p3d": {
+      "nn_median_vs_colmap_units": 0.1102,
+      "nn_p90_vs_colmap_units": 0.2738
+    },
+    "vggt_omega_gated_p3d": {
+      "nn_median_vs_colmap_units": 0.0213,
+      "nn_p90_vs_colmap_units": 0.0978
+    }
+  },
+  "exports": [
+    "views/export/nantou/gate100_clouds_compare.png",
+    "views/export/nantou/gate100_colmap_points.ply",
+    "views/export/nantou/gate100_sample_frames.png",
+    "views/export/nantou/gate100_traj_compare.png",
+    "views/export/nantou/gate100_vggt_gated_p3d_points.ply",
+    "views/export/nantou/gate100_vggt_omega_gated_p3d_points.ply",
+    "views/export/nantou/gate100_vggt_omega_points.ply",
+    "views/export/nantou/gate100_vggt_points.ply",
+    "views/export/nantou/gate100_vggt_vs_omega_closeup.png"
+  ]
+}
