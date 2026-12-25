@@ -310,6 +310,41 @@ def main() -> int:
     ok &= check("depth record isolated from L1/L3 classify",
                 make_tables.classify({"method": "vggt", "extra": {"metric_type": "depth"}}) == "depth")
 
+    from scipy.optimize import least_squares
+    from track2.run_l1 import pose_only_cloud
+    for loss in ("linear", "cauchy"):
+        fixed = least_squares(lambda x: np.array([1.0, -2.0]), [0.0], loss=loss, f_scale=.1)
+        initial = run_l3.objective(fixed.fun, loss)
+        ok &= check("constant residual has no fake drop " + loss,
+                    abs(fixed.cost-initial) < 1e-12 and initial != 5.0)
+    mp = run_l3.select_pairs(100,10,120,True)
+    ok &= check("120 unique multi edges", len(set(mp))==120 and
+                {j-i for i,j in mp}=={1,2,4,8,10} and
+                run_l3.graph_stats(100,mp)["components"]==1)
+    ok &= check("legacy capacity terminates", len(run_l3.select_pairs(5,2,120))==6)
+    ok &= check("disconnected graph", run_l3.graph_stats(4,[(0,1)])["isolated"]==2)
+    broad = np.array([[x,y] for y in range(5,100,20) for x in range(5,100,20)])
+    ok &= check("two sided support", run_l3.coverage_weight((broad,broad),(100,100))==1.
+                and run_l3.coverage_weight((broad,broad[:2]),(100,100))==.1)
+    thresholds = dict(min_overlap=.5, min_parallax=.04, max_rotation_deg=20.)
+    ok &= check("weak pairs positive, unsupported pairs zero",
+                run_l3.soft_weight([.01,.03,5],1.,thresholds)==.1 and
+                run_l3.soft_weight([0.,.03,5],1.,thresholds)==0.)
+    dep = np.ones((2,8,8))
+    ks = np.tile(np.eye(3),(2,1,1))
+    ps = np.tile(np.eye(4),(2,1,1))
+    before = pose_only_cloud(dep,ks,ps)
+    ps[1,0,3] = 2
+    after = pose_only_cloud(dep,ks,ps)
+    ok &= check("identical depth lift, known pose delta",
+                np.allclose(after[0],before[0]) and np.allclose(after[1]-before[1],[2,0,0]))
+    try:
+        pose_only_cloud(dep,ks,ps[:1])
+    except ValueError:
+        ok &= check("reject partial B/C views",True)
+    else:
+        ok &= check("reject partial B/C views",False)
+
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
