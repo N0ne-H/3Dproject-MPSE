@@ -39,7 +39,7 @@
 \maketitle
 
 \begin{abstract}
-从无标定多视角图像同时恢复相机位姿（Pose）与三维场景结构（Structure）是三维视觉感知与重建的核心任务。传统增量式运动恢复结构（SfM）方法几何可解释性强、局部精度高，但计算耗时且在少视角或弱纹理条件下容易注册失败；以 VGGT 和 VGGT-$\Omega$ 为代表的前馈几何基础模型能够在数秒内一次性回归位姿与稠密点图，却在长程难场景上仍存在漂移与尺度模糊，且其输出直接接入传统后端光束法平差（Bundle Adjustment, BA）时常发生灾难性发散。本文在严格遵循评测协议（\code{eval\_protocol.yaml} v2.3）与开发/测试隔离原则（R2）的前提下，系统评测了 \textbf{COLMAP}、\textbf{VGGT-1B} 与 \textbf{VGGT-$\Omega$} 在 \textbf{7-Scenes}、未见 \textbf{TUM-RGBD} 以及真实户外 \textbf{南头古城城门（\code{gate100}）} 上的位姿精度、几何深度精度（Structure）、尺度可信度与算力成本，并进一步提出结合\textbf{仅在 dev 集标定的几何规则门控}、\textbf{三维点图一致性残差}与\textbf{像素级 Cauchy 鲁棒损失}的后处理精化方法（\code{gated\_p3d}）。通过覆盖 2 个骨干网络 $\times$ 9 个报告场景的 $2\times 3\times 2$ 全对称控制变量消融实验（234 条有效记录），我们将防崩塌与提速贡献清晰解耦：Cauchy 鲁棒核将崩塌率由 \textbf{6/9 降至 0/9}，三维点图残差将线性损失下的崩塌率由 \textbf{5--6/9 降至 1/9}，几何门控在无崩塌前提下带来 \textbf{2.04$\times$--2.74$\times$} 的 BA 加速并取得最优中位 ATE 比值（\textbf{0.9983$\times$--0.9986$\times$}）。在南头古城城门 100 帧实拍 OOD 场景上，VGGT-$\Omega$ 较 COLMAP 提速 \textbf{17.2$\times$}（5.48\,s vs. 94.12\,s），且 \code{gated\_p3d} 实现零崩塌并将 VGGT 的点云跨视角一致性误差降低 \textbf{56.8\%}。
+从无标定多视角图像同时恢复相机位姿（Pose）与三维场景结构（Structure）是三维视觉感知与重建的核心任务。传统增量式运动恢复结构（SfM）方法几何可解释性强、局部精度高，但计算耗时且在少视角或弱纹理条件下容易注册失败；以 VGGT 和 VGGT-$\Omega$ 为代表的前馈几何基础模型能够在数秒内一次性回归位姿与稠密点图，却在长程难场景上仍存在漂移与尺度模糊，且其输出直接接入传统后端光束法平差（Bundle Adjustment, BA）时常发生灾难性发散。本文在严格遵循评测协议（\code{eval\_protocol.yaml} v2.3）与开发/测试隔离原则（R2）的前提下，系统评测了 \textbf{COLMAP}、\textbf{VGGT-1B} 与 \textbf{VGGT-$\Omega$} 在 \textbf{7-Scenes}、未见 \textbf{TUM-RGBD} 以及真实户外 \textbf{南头古城城门（\code{gate100}）} 上的位姿精度、几何深度精度（Structure）、尺度可信度与算力成本，并进一步提出结合\textbf{仅在 dev 集标定的几何规则门控}、\textbf{三维点图一致性残差}与\textbf{像素级 Cauchy 鲁棒损失}的后处理精化方法（\code{gated\_p3d}）。通过覆盖 2 个骨干网络 $\times$ 9 个报告场景的 $2\times 3\times 2$ 全对称控制变量消融实验（234 条有效记录），我们将防崩塌与提速贡献清晰解耦：Cauchy 鲁棒核将崩塌率由 \textbf{6/9 降至 0/9}，三维点图残差将线性损失下的崩塌率由 \textbf{5--6/9 降至 1/9}，几何门控在无崩塌前提下带来 \textbf{2.04$\times$--2.74$\times$} 的 BA 加速并取得最优中位 ATE 比值（\textbf{0.9983$\times$--0.9986$\times$}）。在南头古城城门 100 帧实拍 OOD 场景上，VGGT-$\Omega$ 较 COLMAP 提速 \textbf{17.2$\times$}（5.48\,s vs. 94.12\,s）。南头场景使用 COLMAP 作为伪参考，位姿精化后的轨迹误差变化较小。
 
 \medskip
 \noindent\textbf{关键词：}多视角重建；相机位姿估计；VGGT；VGGT-$\Omega$；COLMAP；几何门控；鲁棒光束法平差
@@ -376,7 +376,7 @@ VGGT-$\Omega$ & \code{conf\_gate\_p3d} & p3d / conf / cauchy & 0.0277 & 0.9998 &
   \item \textbf{几何门控实现线性降崩与鲁棒模式 2.0$\times$--2.7$\times$ 加速：}在线性深度 BA 下，仅在 dev 集标定的几何门控把崩塌数减半（6/9 $\to$ 3/9，5/9 $\to$ 3/9），优于等保留率的 \code{conf\_gate}（4/9）；在 Cauchy 鲁棒模式下，门控剔除了约 33\%--37\% 的低质量帧对，使 \code{gated\_p3d} 相对 \code{uncond\_p3d\_cauchy} 分别加速 \textbf{2.04$\times$}（VGGT：34.60\,s $\to$ 16.99\,s）与 \textbf{2.74$\times$}（VGGT-$\Omega$：38.26\,s $\to$ 13.95\,s），同时双双取得各自骨干上的\textbf{最优中位 ATE 比值}（\textbf{0.9986$\times$} 与 \textbf{0.9983$\times$}）。
 \end{enumerate}
 
-\noindent\textbf{分析：为何真实数据上 ATE 中位改善仅约 0.15\%？}结合前述合成实验（噪声减半）与 L1 深度误差（3\%--9\% AbsRel），原因非常清晰：在 100 帧室内静态基准上，VGGT 与 VGGT-$\Omega$ 经全局注意力后预测的相机位姿已经高度自洽，剩余误差与前馈深度的系统偏差（如墙面弯曲、重复纹理尺度微畸变）强耦合；当后端 BA 冻结预测的 3D 点图仅优化相机位姿（pose-only）时，很难继续突破由输入深度决定的精度天花板。但该模块依然证明了极具价值的工程意义：\textbf{彻底杜绝发散风险、提升点云跨视角一致性（见南头古城实验）并将鲁棒 BA 耗时压缩至原来的一半以下}。
+\noindent\textbf{分析：为何真实数据上 ATE 中位改善仅约 0.15\%？}结合前述合成实验（噪声减半）与 L1 深度误差（3\%--9\% AbsRel），原因非常清晰：在 100 帧室内静态基准上，VGGT 与 VGGT-$\Omega$ 经全局注意力后预测的相机位姿已经高度自洽，剩余误差与前馈深度的系统偏差（如墙面弯曲、重复纹理尺度微畸变）强耦合；当后端 BA 冻结预测的 3D 点图仅优化相机位姿（pose-only）时，很难继续突破由输入深度决定的精度天花板。在本次九个报告场景中，点图残差配合 Cauchy 核的三种选边方案均未观察到超过五倍基线误差的崩塌。相对于无门控方案，几何门控与等保留率置信度门控均缩短了后端耗时。
 
 \subsection{真实户外 OOD 应用验证：南头古城城门重建（\code{nantou/gate100}）}
 
@@ -384,19 +384,19 @@ VGGT-$\Omega$ & \code{conf\_gate\_p3d} & p3d / conf / cauchy & 0.0277 & 0.9998 &
 
 \begin{table}[H]
 \centering
-\caption{南头古城城门 100 帧真实户外 OOD 场景定量对比（以全量注册的 COLMAP 作为伪真值参考，Sim(3) 对齐，单位为 COLMAP 归一化尺度）。\code{NN med/p90} 为点云最近邻一致性距离。}
+\caption{南头古城城门 100 帧历史位姿对照（COLMAP 伪参考，Sim(3) 对齐，使用 COLMAP 相对尺度）。原实验点云来源及代价统计口径不统一，仅列位姿和运行成本，同源点云复核见下文。}
 \label{tab:nantou}
 \resizebox{\linewidth}{!}{%
-\begin{tabular}{@{}lcccccccc@{}}
+\begin{tabular}{@{}lcccccc@{}}
 \toprule
-\textbf{方法} & \textbf{分辨率} & \textbf{注册帧} & \textbf{耗时 [s] \dn} & \textbf{显存 [GB] \dn} & \textbf{ATE vs. COLMAP \dn} & \textbf{AUC@30 \up} & \textbf{点云 NN med / p90 \dn} & \textbf{BA 代价降幅} \\
+\textbf{方法} & \textbf{分辨率} & \textbf{注册帧} & \textbf{耗时 [s] \dn} & \textbf{显存 [GB] \dn} & \textbf{ATE vs. COLMAP \dn} & \textbf{AUC@30 \up} \\
 \midrule
-COLMAP（伪真值） & $960\times 540$ & 100/100 & 94.12 & \textbf{0.00} & --- & --- & --- & --- \\
-VGGT-1B & $518\times 294$ & 100/100 & 6.23 & 12.22 & 0.1525 & 0.8924 & 0.2549 / 0.4168 & --- \\
-VGGT-$\Omega$ & $560\times 320$ & 100/100 & \textbf{5.48} & \textbf{11.94} & \textbf{0.0425} & \textbf{0.9392} & \textbf{0.0212} / 0.0983 & --- \\
+COLMAP（伪真值） & $960\times 540$ & 100/100 & 94.12 & \textbf{0.00} & --- & --- \\
+VGGT-1B & $518\times 294$ & 100/100 & 6.23 & 12.22 & 0.1525 & 0.8924 \\
+VGGT-$\Omega$ & $560\times 320$ & 100/100 & \textbf{5.48} & \textbf{11.94} & \textbf{0.0425} & \textbf{0.9392} \\
 \midrule
-VGGT-1B + \code{gated\_p3d} & $518\times 294$ & 100/100 & +5.64 (CPU) & +0.00 & 0.1524 & 0.8916 & \textbf{0.1102 / 0.2738} (\textbf{-56.8\%}) & -93.74\% \\
-VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0.00 & 0.0428 & 0.9385 & 0.0213 / \textbf{0.0978} & \textbf{-96.91\%} \\
+VGGT-1B + \code{gated\_p3d} & $518\times 294$ & 100/100 & +5.64 (CPU) & +0.00 & 0.1524 & 0.8916 \\
+VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0.00 & 0.0428 & 0.9385 \\
 \bottomrule
 \end{tabular}%
 }
@@ -426,14 +426,15 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
   \includegraphics[width=\linewidth]{gate100_vggt_vs_omega_closeup.png}
   \caption{城门主体细节放大对比（VGGT-1B vs. VGGT-$\Omega$）}
 \end{subfigure}
-\caption{南头古城城门点云重建视觉对比。VGGT-$\Omega$ 在古建筑檐角与立面平整度上显著优于 VGGT-1B，与 COLMAP 的中位点云距离仅 0.0212（低 12$\times$）。}
+\caption{南头古城城门历史点云示例。不同建云流程影响覆盖与密度，此图仅作定性展示。}
 \label{fig:nantou_clouds}
 \end{figure}
 
 南头古城实验给出两条非常直观的真实落地结论：
 \begin{itemize}
-  \item \textbf{VGGT-$\Omega$ 在真实户外竖屏 OOD 上优势压倒性：}相对 COLMAP 伪真值的轨迹误差从 VGGT-1B 的 0.1525 降至 \textbf{0.0425（3.6$\times$）}，点云最近邻中位误差从 0.2549 骤降至 \textbf{0.0212（12.0$\times$）}，而推理耗时仅 \textbf{5.48\,s}（比 COLMAP 快 \textbf{17.2$\times$}）。
-  \item \textbf{\code{gated\_p3d} 在真实 OOD 上安全迁移并显著修复点云漂移：}在不接触任何南头数据调参的前提下，dev-only 门控自动筛出 14.2\%（VGGT）与 25.0\%（VGGT-$\Omega$）的高质量帧对，仅用 3.83--5.64\,s CPU 耗时便使优化代价下降 93.7\%--96.9\% 且零崩塌，其中将 VGGT-1B 的点云中位一致性误差由 0.2549 压低至 \textbf{0.1102（下降 56.8\%）}。
+  \item 相对 COLMAP 伪参考，VGGT-1B 与 VGGT-$\Omega$ 的原始轨迹 ATE 分别为 0.1525 和 0.0425。
+  \item 原硬门控对两个骨干分别保留 17/120 和 30/120 对。优化后 ATE 分别为 0.1524 和 0.0428。固定深度、内参与采样掩码后，两个骨干分别抽样 14 和 12 个视角。由 COLMAP 到预测点云的最近邻距离中位数分别从 0.110698 降至 0.110239（降低约 0.41\%）和从 0.021186 升至 0.021273（升高约 0.41\%）。原生点图与深度反投影的差异不能归因于位姿优化。
+  \item 另以同一 100 帧序列开展软门控补充实验。按两种骨干、两种帧对采样和三个随机种子配对，比较软门控与无门控的鲁棒 BA。每组在相同候选帧对上优化，以 465 个留出帧对评价重投影误差。在 60 次函数评估预算下，12 组中仅 1 组同时降低了 ATE 和重投影误差中位数。将预算提高至 120 次后为 2 组，仍有 2 次求解未收敛。各组共用一个场景，不能视为独立场景。
 \end{itemize}
 
 \subsection{失败案例分析（Failure Analysis · Rubric A4）}
@@ -468,7 +469,7 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 \label{sec:contrib}
 
 \subsection{小组成员贡献声明}
-表~\ref{tab:contrib} 列出了小组成员（黄贺鸣、胡乐怡、刘沛轩）的分工情况，最终贡献度与 Git 提交历史（\code{git shortlog}）保持一致。
+表~\ref{tab:contrib} 列出了小组成员（黄贺鸣、胡乐怡、刘沛轩）的分工情况，具体工作可结合代码、实验记录、Git 历史与现场汇报核验。
 
 \begin{table}[H]
 \centering
@@ -482,7 +483,7 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 \addlinespace[3pt]
 胡乐怡 & 数据补齐与采样修正、L2 / 早期L3、\code{make\_tables.py} / \code{make\_figures.py} 初始实现、VGGT-$\Omega$ 适配器集成、独立开发 （\code{refine\_p3d} / \code{gated\_p3d}）与共享路标点 BA 原型（\code{refine\_lm} / \code{gated\_lm}）及\code{CHANGELOG.md} 维护。 \\
 \addlinespace[3pt]
-刘沛轩 & 南头古城城门实拍数据、本地端跑完、演示文稿制作与结果核查。 \\
+刘沛轩 & 南头古城城门实拍与数据整理。在组内 BA 管线基础上参与覆盖度软门控与多跨度配对的实现和验证，使用冻结预测开展 100 帧配对实验，复核代价函数与点云评测口径，整理点云对比和英文汇报。 \\
 \bottomrule
 \end{tabular}
 \end{table}
