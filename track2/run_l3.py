@@ -83,16 +83,33 @@ def objective(r, loss, scale=0.1):
     raise ValueError(loss)
 
 
-def select_pairs(n: int, stride_cap: int = 10, max_pairs: int = 120) -> list[tuple[int, int]]:
-    pairs = [(i, i + 1) for i in range(n - 1)]
-    k = 2
-    while k <= min(stride_cap, n - 1) and len(pairs) < max_pairs:
-        pairs += [(i, i + k) for i in range(0, n - k, k)]
-        k = min(k * 2, stride_cap)
-    return pairs[:max_pairs]
+def select_pairs(n, stride_cap=10, max_pairs=120, multi=False):
+    if n < 2 or stride_cap < 1 or max_pairs < 1:
+        return []
+    cap = min(n - 1, stride_cap)
+    gaps = [1]
+    while gaps[-1] < cap:
+        gaps.append(min(cap, gaps[-1] * 2))
+    if not multi:
+        # Legacy order, without repeating the last stride on small inputs.
+        return [(i, i + k) for k in gaps for i in range(0, n-k, k)][:max_pairs]
+    if max_pairs < n-1:
+        raise ValueError("multi needs at least n-1 pairs for a temporal chain")
+    counts = {k: 0 for k in gaps[1:]}
+    left = max_pairs - (n-1)
+    while left and any(counts[k] < n-k for k in counts):
+        for k in counts:
+            if left and counts[k] < n-k:
+                counts[k] += 1
+                left -= 1
+    pairs = [(i, i+1) for i in range(n-1)]
+    for k, count in counts.items():
+        for t in range(count):
+            i = int((t+0.5)*(n-k)/count)
+            pairs.append((i, i+k))
+    return pairs
 
 
-# --------------------------------------------------------------------------- gate
 def load_gate(path: Path) -> dict:
     if not path.exists():
         return {"enabled": False}
