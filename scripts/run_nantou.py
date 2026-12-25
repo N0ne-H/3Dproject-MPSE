@@ -212,8 +212,9 @@ def run_vggt_omega_nantou(pred_root: Path, cfg: dict, force: bool = False) -> di
     return info
 
 
-def run_l3_gated_p3d_nantou(base: str, pred_root: Path, force: bool = False) -> dict:
-    ba_method = f"{base}_gated_p3d"
+def run_l3_gated_p3d_nantou(base: str, pred_root: Path, force: bool = False,
+                            variant: str = "gated_p3d") -> dict:
+    ba_method = f"{base}_{variant}"
     out_npy = pred_root / ba_method / DATASET / f"{SCENE}.npy"
     base_npy = pred_root / base / DATASET / f"{SCENE}.npy"
     raw = np.load(base_npy.with_suffix(".raw.npz"))
@@ -224,15 +225,18 @@ def run_l3_gated_p3d_nantou(base: str, pred_root: Path, force: bool = False) -> 
     if out_npy.exists() and not force:
         meta = json.loads(out_npy.with_suffix(".meta.json").read_text(encoding="utf-8"))
         P_ref = np.load(out_npy)
-        pts_ref = run_l1.VGGTOmegaRunner._backproject_depth(depth[: len(P_ref)], K[: len(P_ref)], P_ref)
-        print(f"[{ba_method}] cached: cost {meta.get('cost0', 0):.1f}->{meta.get('cost', 0):.1f} ({meta.get('runtime_s', 0):.1f}s)")
-        return {"meta": meta, "poses": P_ref, "world_points": pts_ref, "conf": raw["world_points_conf"].astype(np.float32)[: len(P_ref)]}
+        if meta.get("objective_version") != 2:
+            for field in ("cost0", "cost", "cost_drop_pct"):
+                meta.pop(field, None)
+        print(f"[{ba_method}] cached pose only, no new optimization")
+        return {"meta": meta, "poses": P_ref}
 
     poses0 = np.load(base_npy)
     pts = raw["world_points"].astype(np.float32)
     conf = raw["world_points_conf"].astype(np.float32)
-    n = min(len(poses0), len(depth), len(pts), len(K))
-    poses0, depth, pts, conf, K = poses0[:n], depth[:n], pts[:n], conf[:n], K[:n]
+    n = len(poses0)
+    if n != 100 or any(len(a) != n for a in (depth, pts, conf, K)):
+        raise ValueError("gate100 requires 100 aligned poses, depths, points, confidences and intrinsics")
 
     gate = run_l3.load_gate(ROOT / "configs" / "gate_thresholds.yaml")
     l3_cfg = {
@@ -241,21 +245,20 @@ def run_l3_gated_p3d_nantou(base: str, pred_root: Path, force: bool = False) -> 
         "align": "sim3", "seed": 0, "trace": False,
     }
     t0 = time.time()
-    P_ref, info = run_l3.refine_p3d(poses0, K, pts, depth, conf, gate, "gated_p3d", l3_cfg, seed=0)
+    P_ref, info = run_l3.refine_p3d(poses0, K, pts, depth, conf, gate, variant, l3_cfg, seed=0)
     rt = time.time() - t0
-    drop_pct = (1.0 - info["cost"] / max(info["cost0"], 1e-9)) * 100.0
+    drop_pct = (1.0 - info["cost"] / info["cost0"]) * 100.0 if info["cost0"] > 0 else 0.0
     ba_meta = {
         **info,
         "method": ba_method, "base_method": base, "dataset": DATASET, "scene": SCENE,
         "n_frames": int(n), "runtime_s": round(rt, 3), "peak_vram_gb": 0.0,
         "cost_drop_pct": round(drop_pct, 2),
-        "gate_type": gate.get("type"),
-        "frame_ids": list(range(n)),
+        "gate_type": "soft_coverage" if "soft" in variant else gate.get("type"), "variant": variant,
+        "frame_ids": meta_base.get("frame_ids", list(range(n))),
     }
     _save_pred(pred_root, ba_method, P_ref, ba_meta)
-    pts_ref = run_l1.VGGTOmegaRunner._backproject_depth(depth, K, P_ref)
     print(f"[{ba_method}] OK: cost {info['cost0']:.2f}->{info['cost']:.2f} (-{drop_pct:.1f}%), g_kept={info['g_kept']:.3f}, {rt:.1f}s", flush=True)
-    return {"meta": ba_meta, "poses": P_ref, "world_points": pts_ref, "conf": conf}
+    return {"meta": ba_meta, "poses": P_ref}
 
 
 def _extract_dense_cloud(wp: np.ndarray, conf: np.ndarray, scene_dir: Path,
@@ -296,10 +299,10 @@ def _robust_limits(clouds: list[np.ndarray], cols_axes=(0, 1, 2)) -> dict[int, t
 
 
 def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
-                   ba_cache: dict | None = None) -> dict:
+                   variant: str = "gated_p3d") -> dict:
     setup_font()
     out_dir.mkdir(parents=True, exist_ok=True)
-    ba_cache = ba_cache or {}
+    refined = {f"{base}_{variant}": base for base in ("vggt", "vggt_omega")}
 
     # 1) Sample frames contact sheet (8 frames)
     frames = run_l1.scene_frames(scene_dir)
@@ -316,46 +319,46 @@ def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
     plt.close(fig)
 
     # Load all available predictions & dense clouds
-    metas, poses, clouds = {}, {}, {}
-    for m in ("colmap", "vggt", "vggt_omega", "vggt_gated_p3d", "vggt_omega_gated_p3d"):
+    metas, poses, clouds, native_clouds = {}, {}, {}, {}
+    for m in ("colmap", "vggt", "vggt_omega", *refined):
         npy = pred_root / m / DATASET / f"{SCENE}.npy"
         if not npy.exists():
             continue
         poses[m] = np.load(npy)
         metas[m] = json.loads(npy.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        if m in refined and metas[m].get("objective_version") != 2:
+            for field in ("cost0", "cost", "cost_drop_pct"):
+                metas[m].pop(field, None)
+            metas[m]["legacy_cost_omitted"] = True
         if m == "colmap":
-            ply = out_dir / f"{SCENE}_colmap_points.ply"
+            ply = out_dir.parent / f"{SCENE}_colmap_points.ply"
             if ply.exists():
                 clouds[m] = read_ply(ply)
-        elif m in ba_cache:
-            xyz, rgb = _extract_dense_cloud(ba_cache[m]["world_points"], ba_cache[m]["conf"], scene_dir)
-            write_ply(out_dir / f"{SCENE}_{m}_points.ply", xyz, rgb)
-            clouds[m] = (xyz.astype(np.float64), rgb)
-        elif m.endswith("_gated_p3d"):
-            continue
         else:
-            raw = np.load(npy.with_suffix(".raw.npz"))
-            xyz, rgb = _extract_dense_cloud(raw["world_points"].astype(np.float32),
-                                            raw["world_points_conf"].astype(np.float32), scene_dir)
-            write_ply(out_dir / f"{SCENE}_{m}_points.ply", xyz, rgb)
+            # Never mix a native point head with a depth lift, even on render-only.
+            # A is diagnostic only. B and C use exactly the same depths, K,
+            # sampling, confidence and valid-pixel policy, differing only in P.
+            base = refined.get(m, m)
+            if metas[m].get("frame_ids") != metas[base].get("frame_ids"):
+                raise ValueError(f"unpaired camera IDs for {m}")
+            source = pred_root / base / DATASET / f"{SCENE}.raw.npz"
+            with np.load(source, allow_pickle=False) as raw:
+                conf = raw["world_points_conf"].astype(np.float32)
+                depth = raw["depth"].astype(np.float32)
+                if depth.ndim == 4:
+                    depth = depth[..., 0]
+                K = np.asarray(metas[base]["intrinsics"], dtype=np.float64)
+                if m == base:
+                    native = raw["world_points"].astype(np.float32)
+                    xyz, rgb = _extract_dense_cloud(native, conf, scene_dir)
+                    native_clouds[base] = xyz.astype(np.float64)
+                    write_ply(out_dir / f"{SCENE}_{m}_native.ply", xyz, rgb)
+                    del native
+                wp = run_l1.pose_only_cloud(depth, K, poses[m])
+                xyz, rgb = _extract_dense_cloud(wp, conf, scene_dir)
+                del wp
+            write_ply(out_dir / f"{SCENE}_{m}_depth_lift.ply", xyz, rgb)
             clouds[m] = (xyz.astype(np.float64), rgb)
-
-    # Export BA-refined clouds if not passed in ba_cache (--render-only mode)
-    for base in ("vggt", "vggt_omega"):
-        bm = f"{base}_gated_p3d"
-        if bm in poses and bm not in clouds:
-            ply = out_dir / f"{SCENE}_{bm}_points.ply"
-            if ply.exists():
-                clouds[bm] = read_ply(ply)
-            else:
-                raw = np.load((pred_root / base / DATASET / f"{SCENE}.npy").with_suffix(".raw.npz"))
-                meta_b = metas[base]
-                K = np.asarray(meta_b["intrinsics"], dtype=np.float64)
-                depth = raw["depth"][..., 0].astype(np.float32) if raw["depth"].ndim == 4 else raw["depth"].astype(np.float32)
-                wp = run_l1.VGGTOmegaRunner._backproject_depth(depth[: len(poses[bm])], K[: len(poses[bm])], poses[bm])
-                xyz, rgb = _extract_dense_cloud(wp, raw["world_points_conf"].astype(np.float32)[: len(poses[bm])], scene_dir)
-                write_ply(ply, xyz, rgb)
-                clouds[bm] = (xyz.astype(np.float64), rgb)
 
     # Choose common upright display frame = vggt_omega Frame 0 camera frame!
     # In Frame 0 camera frame: +X right, -Y up, +Z forward (toward the city gate).
@@ -399,17 +402,24 @@ def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
                 "auc30_vs_colmap": round(float(ev["auc30"]), 4),
             }
 
-    cloud_agreement = {}
+    cloud_agreement, native_agreement = {}, {}
     if colmap_ok and "colmap" in clouds:
         c_xyz, _ = clouds["colmap"]
         # Compare COLMAP sparse cloud against each method in COLMAP pose frame (metric-free Sim3)
-        for m in ("vggt", "vggt_omega", "vggt_gated_p3d", "vggt_omega_gated_p3d"):
+        for m in ("vggt", "vggt_omega", *refined):
             if m not in clouds or m not in poses:
                 continue
             Rm, tm, sm = fit_to_gt(poses[m][colmap_ids], poses["colmap"], "sim3")
             m_xyz_col = apply_sim(clouds[m][0], Rm, tm, sm)
             d, _ = cKDTree(m_xyz_col).query(c_xyz, k=1)
+            reverse, _ = cKDTree(c_xyz).query(m_xyz_col, k=1)
+            if m in native_clouds:
+                native_col = apply_sim(native_clouds[m], Rm, tm, sm)
+                native_d, _ = cKDTree(native_col).query(c_xyz, k=1)
+                native_agreement[m] = float(np.median(native_d))
             cloud_agreement[m] = {
+                "n_points": len(m_xyz_col),
+                "reverse_nn_median_vs_colmap_units": float(np.median(reverse)),
                 "nn_median_vs_colmap_units": round(float(np.median(d)), 4),
                 "nn_p90_vs_colmap_units": round(float(np.percentile(d, 90)), 4),
             }
@@ -420,7 +430,7 @@ def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
         ("colmap", "#1f77b4", "-", 2.0, f"COLMAP ({metas.get('colmap', {}).get('n_registered', 0)}/100, {metas.get('colmap', {}).get('runtime_s', 0):.1f}s)"),
         ("vggt", "#dd8452", "-", 1.6, f"VGGT-1B (100/100, {metas.get('vggt', {}).get('runtime_s', 0):.1f}s)"),
         ("vggt_omega", "#2ca02c", "-", 1.8, f"VGGT-Ω (100/100, {metas.get('vggt_omega', {}).get('runtime_s', 0):.1f}s)"),
-        ("vggt_omega_gated_p3d", "#9467bd", "--", 1.5, "VGGT-Ω + gated_p3d BA"),
+        (f"vggt_omega_{variant}", "#9467bd", "--", 1.5, f"VGGT-Ω + {variant} BA"),
     ]
     for ax, view in zip(axes, [(15, -75), (75, -90), (10, 0)]):
         for m, col, ls, lw, lbl in traj_styles:
@@ -446,7 +456,8 @@ def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
         ("colmap", f"COLMAP 稀疏点云 ({metas.get('colmap', {}).get('n_registered', 0)}/100 帧, {metas.get('colmap', {}).get('n_points', 0):,} pts, {metas.get('colmap', {}).get('runtime_s', 0):.1f}s)"),
         ("vggt", f"VGGT-1B 稠密点云 (100/100 帧, 518×294, {metas.get('vggt', {}).get('runtime_s', 0):.1f}s, {metas.get('vggt', {}).get('peak_vram_gb', 0):.1f}GB)"),
         ("vggt_omega", f"VGGT-Ω 稠密点云 (100/100 帧, {metas.get('vggt_omega', {}).get('runtime_s', 0):.1f}s, {metas.get('vggt_omega', {}).get('peak_vram_gb', 0):.1f}GB)"),
-        ("vggt_omega_gated_p3d", f"VGGT-Ω + L3 gated_p3d BA (cost -{metas.get('vggt_omega_gated_p3d', {}).get('cost_drop_pct', 0):.1f}%)"),
+        (f"vggt_{variant}", f"VGGT-1B + L3 {variant} BA"),
+        (f"vggt_omega_{variant}", f"VGGT-Ω + L3 {variant} BA"),
     ]
     rows_spec = [(m, title) for m, title in rows_spec if m in aligned_clouds_disp]
     # Compute shared robust axis limits from dense feed-forward clouds so stray outliers don't zoom out
@@ -536,6 +547,8 @@ def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
         "methods": {m: {k: v for k, v in metas[m].items() if k not in ("intrinsics", "frame_ids")}
                     for m in metas},
         "pseudo_gt_vs_colmap": pseudo_metrics,
+        "cloud_source": "depth_lift_for_both_before_and_after",
+        "native_head_diagnostic_median_only": native_agreement,
         "cloud_agreement_vs_colmap": cloud_agreement,
         "exports": [str(p.relative_to(ROOT)) for p in sorted(out_dir.glob(f"{SCENE}_*"))],
     }
@@ -546,6 +559,7 @@ def render_outputs(scene_dir: Path, pred_root: Path, out_dir: Path,
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--variant", choices=run_l3.P3D_VARIANTS, default="gated_p3d")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--render-only", action="store_true")
     args = ap.parse_args(argv)
@@ -554,7 +568,6 @@ def main(argv=None) -> int:
     pred_root = ROOT / "predictions"
     out_dir = ROOT / "views" / "export" / DATASET
 
-    ba_cache = {}
     if not args.render_only:
         cfg = run_l1.load_config(ROOT / "configs" / "l1_main.yaml")
         cfg["repos"] = {"vggt": str(ROOT / "third_party" / "vggt"),
@@ -568,9 +581,9 @@ def main(argv=None) -> int:
         run_vggt_portrait(scene_dir, pred_root, cfg, force=args.force)
         run_vggt_omega_nantou(pred_root, cfg, force=args.force)
         for base in ("vggt", "vggt_omega"):
-            ba_cache[f"{base}_gated_p3d"] = run_l3_gated_p3d_nantou(base, pred_root, force=args.force)
+            run_l3_gated_p3d_nantou(base, pred_root, force=args.force, variant=args.variant)
 
-    render_outputs(scene_dir, pred_root, out_dir, ba_cache=ba_cache)
+    render_outputs(scene_dir, pred_root, out_dir / args.variant, variant=args.variant)
     return 0
 
 
