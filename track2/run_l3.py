@@ -125,6 +125,28 @@ def coverage_weight(sides, shape):
     return max(0.1, q**4)
 
 
+def soft_weight(features, coverage, gate):
+    # Continuous relaxation of the frozen geometric thresholds. Unsupported
+    # pairs have no observations and cannot act as graph bridges.
+    overlap, parallax, rotation = features
+    if overlap <= 0 or not np.isfinite(features).all():
+        return 0.0
+    margin = min(1.0, overlap/max(gate["min_overlap"], 1e-9),
+                 parallax/max(gate["min_parallax"], 1e-9),
+                 gate["max_rotation_deg"]/max(rotation, 1e-9))
+    return max(0.1, coverage * margin**2)
+
+
+def graph_stats(n, edges):
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    u, v = zip(*edges) if edges else ([], [])
+    adj = coo_matrix((np.ones(len(edges)), (u, v)), shape=(n,n))
+    return {"components": int(connected_components(adj, directed=False)[0]),
+            "isolated": n-len(set(u) | set(v)), "edges": len(edges)}
+
+
+# --------------------------------------------------------------------------- gate
 def load_gate(path: Path) -> dict:
     if not path.exists():
         return {"enabled": False}
@@ -431,10 +453,17 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
     n = len(poses0)
     H, W = depth.shape[1:]
     rng = np.random.default_rng(seed)
-    pairs = select_pairs(n, cfg["stride_cap"], cfg["max_pairs"])
+    soft = variant in ("soft_p3d", "multi_soft_p3d")
+    if soft and (not gate.get("enabled") or gate.get("type") != "geometric_rules"):
+        raise ValueError("soft gating requires calibrated geometric thresholds")
+    pairs = select_pairs(n, cfg["stride_cap"], cfg["max_pairs"], variant.startswith("multi_"))
+    if not pairs:
+        raise ValueError("no pairs")
+    coverage = []
     feats, pconfs = [], []
     for i, j in pairs:
-        f = pair_features(i, j, poses0, K, pts, depth, conf, cfg["feature_stride"])
+        f = pair_features(i, j, poses0, K, pts, depth, conf, cfg["feature_stride"], with_coverage=soft)
+        coverage.append(f[2] if soft and f is not None else 0.)
         if f is None:
             feats.append(np.array([0.0, 0.0, 180.0]))
             pconfs.append(0.0)
@@ -445,9 +474,9 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
     pconfs = np.asarray(pconfs)
 
     geom_gvals = gate_values(gate, feats) if gate.get("enabled") else np.ones(len(pairs))
-    if variant in ("uncond_p3d", "uncond_p3d_cauchy"):
+    if variant in ("uncond_p3d", "uncond_p3d_cauchy", "multi_uncond_p3d_cauchy"):
         gvals = np.ones(len(pairs))
-        loss = "cauchy" if variant == "uncond_p3d_cauchy" else "linear"
+        loss = "cauchy" if variant.endswith("uncond_p3d_cauchy") else "linear"
     elif variant in ("conf_gate_p3d", "conf_gate_p3d_linear"):
         k_keep = int(np.sum(geom_gvals > 0.5))
         gvals = np.zeros(len(pairs))
@@ -461,7 +490,9 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
     else:  # gated_p3d
         gvals = geom_gvals
         loss = "cauchy"
-    w_pair = np.nan_to_num(gvals, nan=0.0)
+    if soft:
+        gvals = np.array([soft_weight(f, c, gate) for f, c in zip(feats, coverage)])
+    w_pair = np.sqrt(np.nan_to_num(gvals, nan=0.0)) if soft else gvals
 
     init = poses0
     k = max(100, cfg["pixels_per_pair"])
@@ -483,7 +514,7 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
     rows_pp = 3 * k                                     # 每对 3 维残差 × k 固定像素槽位
     n_rows = len(active) * rows_pp + n_prior
 
-    def residuals(x):
+    def residuals(x, counts=None):
         P = unpack(x)
         out = np.zeros(n_rows)
         row = 0
@@ -510,6 +541,8 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
                                     for c in range(3)], 1)
                     fin_local = np.flatnonzero(np.isfinite(obs).all(1))
                     if fin_local.size >= 20:
+                        if counts is not None:
+                            counts[kk] = int(fin_local.size)
                         slot_idx = idx_good[sel_local[fin_local]]
                         s_ref = float(np.median(zz))
                         rr = (Xw[sel_local[fin_local]] - obs[fin_local]) / max(s_ref, 1e-6)
@@ -540,13 +573,19 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
                 row += 1
 
     x0 = np.zeros(npv)
-    cost0 = objective(residuals(x0), loss)
+    first, last = {}, {}
+    cost0 = objective(residuals(x0, first), loss)
     sol = least_squares(residuals, x0, loss=loss, f_scale=0.1,
                         jac_sparsity=sp.tocsr(), method="trf",
                         max_nfev=cfg["max_nfev"], verbose=0)
     P = unpack(sol.x)
-    return P, {"n_pairs": len(pairs), "g_mean": float(np.mean(gvals)),
-               "g_kept": float(np.mean(gvals > 0.5)),
+    residuals(sol.x, last)
+    return P, {"graph": graph_stats(n, [pairs[k] for k in last]),
+               "valid_start": sum(first.values()), "valid_end": sum(last.values()),
+               "pair_weights": [[i, j, float(gvals[k]), first.get(k,0), last.get(k,0)]
+                                for k, (i,j) in enumerate(pairs)],
+               "n_pairs": len(pairs), "g_mean": float(np.mean(gvals)),
+               "g_kept": float(np.mean(w_pair > 1e-6)),
                "cost": float(sol.cost), "cost0": cost0, "objective_version": 2,
                "solver_status": int(sol.status), "converged": bool(sol.success),
                "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
@@ -717,13 +756,15 @@ def refine_lm(poses0, K, pts, depth, conf, gate, cfg, seed=0):
 
 
 # --------------------------------------------------------------------------- driver
-P3D_VARIANTS = (
+LOCAL_P3D = ("multi_uncond_p3d_cauchy", "soft_p3d", "multi_gated_p3d", "multi_soft_p3d")
+P3D_VARIANTS = LOCAL_P3D + (
     "uncond_p3d", "uncond_p3d_cauchy",
     "gated_p3d_linear", "gated_p3d",
     "conf_gate_p3d_linear", "conf_gate_p3d",
 )
 
 VARIANTS = {
+    **{v: "vggt_ba_" + v for v in LOCAL_P3D},
     "none": "vggt_ba_none",
     "uncond": "vggt_ba_uncond",
     "uncond_cauchy": "vggt_ba_uncond_cauchy",
@@ -810,7 +851,7 @@ def run_scene(base: str, ds: str, sc: str, variants: list[str], cfg: dict, root:
                "extra": info | {"base_method": base, "variant": v,
                                 "base_ate": base_ate, "collapse": collapse,
                                 "gate_source": str(root / "configs" / "gate_thresholds.yaml"),
-                                "gate_type": gate.get("type", "logistic"),
+                                "gate_type": "soft_coverage" if v in ("soft_p3d", "multi_soft_p3d") else gate.get("type", "logistic"),
                                 "gt_used_in_optimizer": False}}
         with out.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -845,7 +886,9 @@ def main(argv=None) -> int:
            "stride_cap": args.stride_cap, "max_pairs": args.max_pairs,
            "prior_weight": args.prior_weight, "max_nfev": args.max_nfev,
            "align": args.align, "seed": args.seed, "trace": args.trace}
-    variants = [k for k in VARIANTS if k != "gated_lm"] if args.variant == "all" else args.variant.split(",")
+    variants = [k for k in VARIANTS if k != "gated_lm" and k not in LOCAL_P3D] if args.variant == "all" else args.variant.split(",")
+    if set(variants).intersection(LOCAL_P3D) and args.out is None:
+        raise SystemExit("use --out outside the frozen result tables")
     for v in variants:
         if v not in VARIANTS:
             raise SystemExit(f"unknown variant {v!r}; choose from {sorted(VARIANTS)}")
