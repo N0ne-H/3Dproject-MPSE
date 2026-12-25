@@ -67,7 +67,7 @@
   \item \textbf{双维度、可复现的统一评测基准：}建立严格的评测协议（\code{eval\_protocol.yaml} v2.3），同时评测 \emph{Pose}（Sim(3) 主口径 ATE/RPE/AUC 与 SE(3) 尺度诊断 $\Delta_{\text{scale}}$）与 \emph{Structure}（对照 RGB-D 真值深度的 AbsRel、$\delta_{1.25}$ 与 RMSE），并在 7-Scenes 与未见 TUM-RGBD 上与官方仓库公开基准逐项对齐，所有结果均可通过 \code{README.md} 中的命令一键复现。
   \item \textbf{系统性的失效诊断与校准分析：}定量揭示了单目全局尺度自由度（COLMAP 在 TUM 上中位 $\Delta_{\text{scale}}=186.71\times$）、COLMAP 少视角初始化失败（$n=3,5$ 注册率为 0\%）以及网络置信度 \code{world\_points\_conf} 校准不足（中位 Spearman $\rho=-0.1484$，弱于视差特征的 $-0.4732$）等关键现象。
   \item \textbf{几何门控鲁棒 3D 点图 BA 与全对称消融：}修复了原有 BA 有限差分 Jacobian 移位与生成树初值链缺陷，基于严格 dev-only 隔离原则（R2）自动标定几何规则门控阈值，并在 $\{{\rm depth}, {\rm p3d}\}\times\{{\rm uncond}, {\rm gated}, {\rm conf\_gate}\}\times\{{\rm linear}, {\rm cauchy}\}$ 构成的 12 格全对称矩阵上完成了三因子独立归因。
-  \item \textbf{真实户外 OOD 场景落地验证：}在南头古城城门 100 帧实拍图像（\code{gate100}）上完整跑通 5 组对照管线，验证了 VGGT-$\Omega$ 的效率与一致性优势以及 \code{gated\_p3d} 精化的安全性与点云一致性收益。
+  \item \textbf{真实户外 OOD 场景观察：}在南头古城城门 100 帧实拍图像（\code{gate100}）上完整跑通 5 组对照管线：VGGT-$\Omega$ 在效率与轨迹一致性上优于 VGGT-1B 与 COLMAP（耗时 5.48\,s vs. 94.12\,s）；历史硬门控 \code{gated\_p3d} 未引发崩塌，但 ATE 几乎不变（0.1525$\to$0.1524，0.0425$\to$0.0428），同源深度点云最近邻距离一降一升（各约 0.41\%）；软门控补充实验的 12 组配对中仅 1 组（评估预算 120 时为 2 组）同时改善 ATE 与重投影中位误差，未见稳定收益。
 \end{itemize}
 
 % ===================================================================
@@ -380,7 +380,7 @@ VGGT-$\Omega$ & \code{conf\_gate\_p3d} & p3d / conf / cauchy & 0.0277 & 0.9998 &
 
 \subsection{真实户外 OOD 应用验证：南头古城城门重建（\code{nantou/gate100}）}
 
-为验证跨范式基线与 \code{gated\_p3d} 精化在真实户外复杂建筑上的迁移能力，我们使用手机竖屏环绕拍摄的深圳南头古城城门 100 帧图像（无传感器真值）运行了 5 组完整重建管线，并以全量注册（100/100）且几何一致性最高的 COLMAP 模型（45,459 稀疏点）作为伪真值参考。图~\ref{fig:nantou_input_traj} 展示了场景采样帧与相机轨迹对比，表~\ref{tab:nantou} 列出了全部定量结果（源自 \code{docs/figs/nantou/summary.json}）。
+为验证跨范式基线与 \code{gated\_p3d} 精化在真实户外复杂建筑上的迁移能力，我们使用手机竖屏环绕拍摄的深圳南头古城城门 100 帧图像（无传感器真值）运行了 5 组完整重建管线，并以全量注册（100/100）的 COLMAP 模型（45,459 稀疏点）作为伪真值参考。图~\ref{fig:nantou_input_traj} 展示了场景采样帧与相机轨迹对比，表~\ref{tab:nantou} 列出了全部定量结果（源自 \code{docs/figs/nantou/summary.json}）。
 
 \begin{table}[H]
 \centering
@@ -418,19 +418,22 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 
 \begin{figure}[H]
 \centering
-\begin{subfigure}[b]{0.51\linewidth}
-  \includegraphics[width=\linewidth]{gate100_clouds_compare.png}
-  \caption{全局点云重建对比（COLMAP / VGGT / VGGT-$\Omega$ / 精化后）}
-\end{subfigure}\hfill
-\begin{subfigure}[b]{0.47\linewidth}
-  \includegraphics[width=\linewidth]{gate100_vggt_vs_omega_closeup.png}
-  \caption{城门主体细节放大对比（VGGT-1B vs. VGGT-$\Omega$）}
-\end{subfigure}
-\caption{南头古城城门历史点云示例。不同建云流程影响覆盖与密度，此图仅作定性展示。}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{@{}ccc@{}}
+  \small\textbf{COLMAP 稀疏点} & \small\textbf{VGGT-1B 深度反投影} & \small\textbf{VGGT-$\Omega$ 深度反投影} \\[2pt]
+  \includegraphics[width=0.315\linewidth]{gate100_cloud_colmap_front.png} &
+  \includegraphics[width=0.315\linewidth]{gate100_cloud_vggt_front.png} &
+  \includegraphics[width=0.315\linewidth]{gate100_cloud_omega_front.png} \\[2pt]
+  \includegraphics[width=0.315\linewidth]{gate100_cloud_colmap_oblique.png} &
+  \includegraphics[width=0.315\linewidth]{gate100_cloud_vggt_oblique.png} &
+  \includegraphics[width=0.315\linewidth]{gate100_cloud_omega_oblique.png} \\
+\end{tabular}
+\caption{南头古城城门 \code{gate100} 同视角点云对比（上排正视，下排斜视），与英文汇报第 14 页一致。每个方法均使用全部 100 帧，经 \code{Sim(3)} 对齐至 COLMAP 轨迹，\textbf{每行采用同一视角与尺度}；VGGT-1B 与 VGGT-$\Omega$ 为原始预测位姿的深度反投影点云（置信度取第 25 百分位及以上）。VGGT-$\Omega$ 的拱门与屋檐轮廓较 VGGT-1B 更清晰。}
 \label{fig:nantou_clouds}
 \end{figure}
 
-南头古城实验给出两条非常直观的真实落地结论：
+南头古城实验给出以下三点观察：
 \begin{itemize}
   \item 相对 COLMAP 伪参考，VGGT-1B 与 VGGT-$\Omega$ 的原始轨迹 ATE 分别为 0.1525 和 0.0425。
   \item 原硬门控对两个骨干分别保留 17/120 和 30/120 对。优化后 ATE 分别为 0.1524 和 0.0428。固定深度、内参与采样掩码后，两个骨干分别抽样 14 和 12 个视角。由 COLMAP 到预测点云的最近邻距离中位数分别从 0.110698 降至 0.110239（降低约 0.41\%）和从 0.021186 升至 0.021273（升高约 0.41\%）。原生点图与深度反投影的差异不能归因于位姿优化。
@@ -458,9 +461,9 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 \section{总结、局限与未来展望（Conclusion, Limitations \& Future Work）}
 \label{sec:conclusion}
 
-本文围绕多视角相机位姿与三维结构估计任务，完成了传统 SfM（COLMAP）与前馈基础模型（VGGT-1B、VGGT-$\Omega$）在公开基准（7-Scenes、未见 TUM-RGBD）与真实户外 OOD（南头古城城门）上的双维度定量评测，深入剖析了尺度自由度、置信度校准不足与无条件 BA 崩塌等核心问题，并通过严格的 $2\times 3\times 2$ 全对称控制变量消融验证了几何门控鲁棒三维点图 BA（\code{gated\_p3d}）的有效性与各组件独立贡献。
+本文围绕多视角相机位姿与三维结构估计任务，完成了传统 SfM（COLMAP）与前馈基础模型（VGGT-1B、VGGT-$\Omega$）在公开基准（7-Scenes、未见 TUM-RGBD）与真实户外 OOD（南头古城城门）上的双维度定量评测，深入剖析了尺度自由度、置信度校准不足与无条件 BA 崩塌等核心问题，并通过严格的 $2\times 3\times 2$ 全对称控制变量消融验证了几何门控鲁棒三维点图 BA（\code{gated\_p3d}）在防崩塌与提速上的作用及各组件独立贡献。
 
-\textbf{局限性：}（1）因 DTU 官方下载返回 404，物体级 MVS 点云 Chamfer 指标暂缺，本文以 7-Scenes / TUM-RGBD 真值深度指标替代；（2）主实验统一在 100 帧预算下进行，尚未实测千帧以上长视频的显存瓶颈；（3）L2 诊断实验目前以 VGGT-1B 为主，缺少 VGGT-$\Omega$ 的对称诊断曲线；（4）当前 \code{gated\_p3d} 为冻结 3D 点图的 pose-only BA，受限于前馈深度的系统偏差，在已高度自洽的室内基准上难以显著突破基线 ATE。
+\textbf{局限性：}（1）因 DTU 官方下载返回 404，物体级 MVS 点云 Chamfer 指标暂缺，本文以 7-Scenes / TUM-RGBD 真值深度指标替代；（2）主实验统一在 100 帧预算下进行，尚未实测千帧以上长视频的显存瓶颈；（3）L2 诊断实验目前以 VGGT-1B 为主，缺少 VGGT-$\Omega$ 的对称诊断曲线；（4）当前 \code{gated\_p3d} 为冻结 3D 点图的 pose-only BA，受限于前馈深度的系统偏差，在已高度自洽的室内基准上难以显著突破基线 ATE，在南头单场景（以 COLMAP 作伪参考、无独立测量真值）上硬门控与 12 组同场景覆盖度软门控配对实验亦未带来稳定的精度提升。
 
 \textbf{未来工作：}（1）将后端精化从 pairwise pose-only 拓展至跨帧共享三维路标点的联合优化（仓库已留存 \code{gated\_lm} 原型实现），同步修正深度与位姿；（2）引入分页 KV 缓存流式架构（如 LingBot-Map~\cite{lingbotmap2026}）与回环检测，评测千帧级户外长序列；（3）为 L2 诊断补充 VGGT-$\Omega$ 对照并探索结合 3DGS 的新视角渲染下游评估。
 
@@ -483,7 +486,7 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 \addlinespace[3pt]
 胡乐怡 & 数据补齐与采样修正、L2 / 早期L3、\code{make\_tables.py} / \code{make\_figures.py} 初始实现、VGGT-$\Omega$ 适配器集成、独立开发 （\code{refine\_p3d} / \code{gated\_p3d}）与共享路标点 BA 原型（\code{refine\_lm} / \code{gated\_lm}）及\code{CHANGELOG.md} 维护。 \\
 \addlinespace[3pt]
-刘沛轩 & 南头古城城门实拍与数据整理。在组内 BA 管线基础上参与覆盖度软门控与多跨度配对的实现和验证，使用冻结预测开展 100 帧配对实验，复核代价函数与点云评测口径，整理点云对比和英文汇报。 \\
+刘沛轩 & 南头古城城门实拍与数据整理。在组内 BA 管线基础上参与覆盖度软门控与多跨度配对的实现和验证，使用冻结预测开展 100 帧配对实验，复核代价函数与点云评测口径，整理点云对比和英文汇报，并完成 \code{gate100} 证据核对脚本及报告与英文汇报终稿的一致性核对。 \\
 \bottomrule
 \end{tabular}
 \end{table}
