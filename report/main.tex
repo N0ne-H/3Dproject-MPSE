@@ -23,7 +23,8 @@
 % 便捷箭头与颜色宏
 \newcommand{\up}{\ensuremath{\uparrow}}
 \newcommand{\dn}{\ensuremath{\downarrow}}
-\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\code}[1]{\texttt{#1\allowbreak}}
+\emergencystretch=2em
 
 % ---------- 标题信息 ----------
 \title{\textbf{多视角相机位姿与三维结构估计：\\从经典 SfM 到前馈几何模型与门控鲁棒光束法平差}\\[0.4em]
@@ -266,7 +267,7 @@ TUM-RGBD & VGGT-$\Omega$ & 3 & 280/280 & \textbf{0.0088} & \textbf{0.0101} & \te
 \end{figure}
 
 \subsection{置信度校准与几何条件量相关性（L2\#4）}
-为检验能否依据网络置信度或几何特征筛选可靠帧对用于后端 BA，我们在 9 个 \code{report\_scenes} 上计算了 \code{conf}（\code{world\_points\_conf}）、投影重叠度 \code{overlap}、基线深度比视差 \code{parallax} 与相对旋转角 \code{rel\_rot} 同真实 pair 混合误差（$0.5\cdot{\rm rot}+0.5\cdot{\rm trans\_dir}$）之间的 Spearman 相关系数 $\rho$ 与稀疏化误差 AUSE（如图~\ref{fig:l2_calib} 所示）。结果显示：\textbf{\code{parallax} 是最稳定的负相关指标}（9 场景中位 $\rho=-0.4732$，全部 9 个场景均为负）；而网络自带 \textbf{\code{conf} 的相关性明显偏弱且不稳定}（中位 $\rho=-0.1484$，在 \code{fr2\_xyz} 上甚至翻转至 $+0.0412$，中位 $\text{AUSE}=0.3118$）。这直接说明单靠网络置信度不足以排除几何退化帧对，引入显式几何门控具有充分动机。
+为检验能否依据网络置信度或几何特征筛选可靠帧对用于后端 BA，我们在 9 个 \code{report\_\allowbreak scenes} 上计算了 \code{conf}（\code{world\_points\_conf}）、投影重叠度 \code{overlap}、基线深度比视差 \code{parallax} 与相对旋转角 \code{rel\_rot} 同真实 pair 混合误差（$0.5\cdot{\rm rot}+0.5\cdot{\rm trans\_dir}$）之间的 Spearman 相关系数 $\rho$ 与稀疏化误差 AUSE（如图~\ref{fig:l2_calib} 所示）。结果显示：\textbf{\code{parallax} 是最稳定的负相关指标}（9 场景中位 $\rho=-0.4732$，全部 9 个场景均为负）；而网络自带 \textbf{\code{conf} 的相关性明显偏弱且不稳定}（中位 $\rho=-0.1484$，在 \code{fr2\_\allowbreak xyz} 上甚至翻转至 $+0.0412$，中位 $\text{AUSE}=0.3118$）。这直接说明单靠网络置信度不足以排除几何退化帧对，引入显式几何门控具有充分动机。
 
 \begin{figure}[H]
 \centering
@@ -276,7 +277,7 @@ TUM-RGBD & VGGT-$\Omega$ & 3 & 280/280 & \textbf{0.0088} & \textbf{0.0101} & \te
 \end{figure}
 
 \subsection{合成场景验证：锁定真实 BA 崩塌根因}
-为排除“优化器代码本身存在 bug 导致崩塌”的可能性，我们先通过 \code{scripts/synth\_check\_l3.py} 构建了无噪声深度但位姿加噪的可控合成场景进行验证。结果表明，BA 求解器在 $0.5^\circ/0.01$\,m 噪声下将 ATE 从 \textbf{0.0173\,m 降至 0.0091\,m}，在 $3.0^\circ/0.06$\,m 噪声下将 ATE 从 \textbf{0.1044\,m 降至 0.0553\,m}（均几乎减半）。结合前述 L1 深度与 L2 校准结果，真实前馈数据上 BA 崩塌的三大根因可以锁定为：
+为排除“优化器代码本身存在 bug 导致崩塌”的可能性，我们先通过 \code{scripts/\allowbreak synth\_\allowbreak check\_l3.py} 构建了无噪声深度但位姿加噪的可控合成场景进行验证。结果表明，BA 求解器在 $0.5^\circ/0.01$\,m 噪声下将 ATE 从 \textbf{0.0173\,m 降至 0.0091\,m}，在 $3.0^\circ/0.06$\,m 噪声下将 ATE 从 \textbf{0.1044\,m 降至 0.0553\,m}（均几乎减半）。结合前述 L1 深度与 L2 校准结果，真实前馈数据上 BA 崩塌的三大根因可以锁定为：
 \begin{enumerate}
   \item \textbf{线性平方损失核对离群深度极度敏感：}3\%--10\% 的粗外点像素在 $L_2$ 损失下会产生主导优化方向的极端梯度；
   \item \textbf{标量深度一致性残差约束偏弱：}仅约束 $z$ 方向差值缺少水平/垂直重投影约束，容易诱发切向滑移；
@@ -452,7 +453,7 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 \end{figure}
 
 \begin{enumerate}
-  \item \textbf{Failure Case 1 —— COLMAP 少视角与部分帧注册失败：}在 \code{tum\_rgbd/fr3\_long\_office\_household} 中，$n=3$ 与 $n=5$ 连续帧输入下 COLMAP 均报错无重建（注册率 \textbf{0\%}）；在 \code{7scenes/office}（100 帧）中仅注册 \textbf{98/100} 帧。根因在于增量式 SfM 依赖两视图充分视差与足够的 SIFT + RANSAC 内点支撑三角化初始化，一旦遇到近距离弱纹理过渡帧即会断开建图链。
+  \item \textbf{Failure Case 1 —— COLMAP 少视角与部分帧注册失败：}在 \code{tum\_rgbd/\allowbreak fr3\_long\_\allowbreak office\_\allowbreak household} 中，$n=3$ 与 $n=5$ 连续帧输入下 COLMAP 均报错无重建（注册率 \textbf{0\%}）；在 \code{7scenes/office}（100 帧）中仅注册 \textbf{98/100} 帧。根因在于增量式 SfM 依赖两视图充分视差与足够的 SIFT + RANSAC 内点支撑三角化初始化，一旦遇到近距离弱纹理过渡帧即会断开建图链。
   \item \textbf{Failure Case 2 —— 前馈模型在难室内闭环场景的长程漂移：}在含多角度往返与办公桌遮挡的 \code{7scenes/office} 上，VGGT-1B 出现显著漂移（$\text{ATE}=0.1365$\,m，$\text{AUC@5}=0.1356$），VGGT-$\Omega$ 与 COLMAP 也仅达到 $\text{ATE}=0.1118/0.1128$\,m、$\text{AUC@5}=0.1723/0.1946$。根因在于长程多视角下局部重投影误差随视图数累积，而全局注意力并未显式强制回环一致性约束。
   \item \textbf{Failure Case 3 —— 无条件线性 BA 在真实深度噪声下的发散崩塌：}在 9 个 \code{report\_scenes} 上，VGGT-1B 的 \code{uncond} 变体发生 \textbf{6/9 崩塌}（中位 ATE 恶化 \textbf{6.38$\times$}，AUC@30 由 0.8805 跌至 0.4529），VGGT-$\Omega$ 亦发生 \textbf{5/9 崩塌}（\textbf{6.40$\times$}）。根因在于真实前馈深度存在局部外点像素与低重叠退化帧对，在无鲁棒核的平方残差下产生极端梯度将位姿拉离全局极小值。
 \end{enumerate}
@@ -494,7 +495,7 @@ VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0
 \subsection{开源代码与模型归属说明（Rubric B2 \& R3）}
 本文严格区分复用的开源组件与团队自研代码，完整列表及一键复现 CLI 命令见仓库根目录 \code{README.md}：
 \begin{itemize}
-  \item \textbf{复用的开源仓库与权重：}\code{facebookresearch/vggt} 与 \code{facebook/VGGT-1B}~\cite{wang2025vggt}；\code{facebookresearch/vggt-omega} 与官方重训权重 \code{vggt\_omega\_1b\_416\_reproduce.pt}~\cite{wang2026vggtomega}（FAIR Noncommercial License，同时引用其 \code{reproduction.md} 与 \code{README.md} 中的公开基准表）；\code{pycolmap}~\cite{schonberger2016colmap}；\code{scipy.optimize.least\_squares}；以及用于单元测试交叉核验的 \code{evo}。
+  \item \textbf{复用的开源仓库与权重：}\code{facebook\allowbreak research/\allowbreak vggt} 与 \code{facebook/\allowbreak VGGT-1B}~\cite{wang2025vggt}；\code{facebook\allowbreak research/\allowbreak vggt-omega} 与官方重训权重 \code{vggt\_\allowbreak omega\_1b\_\allowbreak 416\_reproduce.pt}~\cite{wang2026vggtomega}（FAIR Noncommercial License，同时引用其 \code{reproduction.md} 与 \code{README.md} 中的公开基准表）；\code{pycolmap}~\cite{schonberger2016colmap}；\code{scipy.\allowbreak optimize.\allowbreak least\_squares}；以及用于单元测试交叉核验的 \code{evo}。
   \item \textbf{团队自写 / 修改的核心模块：}\code{track2/prepare.py}、\code{eval\_pose.py}、\code{eval\_depth.py}、\code{eval\_geo.py}、\code{run\_l1.py}、\code{run\_l2.py}（含 \code{fit\_geometric\_gate}）、\code{run\_l3.py}（固定槽位 Jacobian、\code{init\_from\_pairs}、\code{refine\_p3d}、\code{refine\_lm} 与 12 格消融驱动）、\code{make\_tables.py}、\code{make\_figures.py}、\code{export\_view.py}、\code{selftest.py} 与 \code{scripts/run\_nantou.py}。
 \end{itemize}
 
