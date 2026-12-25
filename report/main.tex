@@ -1,0 +1,500 @@
+% !TEX program = xelatex
+\documentclass[11pt,a4paper]{ctexart}
+
+% ---------- 页面与基础宏包 ----------
+\usepackage[top=2.3cm,bottom=2.3cm,left=2.3cm,right=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=green!45!black,urlcolor=blue!70!black]{hyperref}
+
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{2em}
+\renewcommand{\arraystretch}{1.15}
+\graphicspath{{figs/}}
+
+% 便捷箭头与颜色宏
+\newcommand{\up}{\ensuremath{\uparrow}}
+\newcommand{\dn}{\ensuremath{\downarrow}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% ---------- 标题信息 ----------
+\title{\textbf{多视角相机位姿与三维结构估计：\\从经典 SfM 到前馈几何模型与门控鲁棒光束法平差}\\[0.4em]
+\large AI206 3D Vision Perception and Reconstruction（2026 秋）课程项目报告 · Track 2}
+
+\author{
+  黄贺鸣 \quad 刘沛轩 \quad 胡乐怡 \\[0.25em]
+  \normalsize 人工智能学院 \quad Group 3
+}
+\date{2026 年 12 月 29 日}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+从无标定多视角图像同时恢复相机位姿（Pose）与三维场景结构（Structure）是三维视觉感知与重建的核心任务。传统增量式运动恢复结构（SfM）方法几何可解释性强、局部精度高，但计算耗时且在少视角或弱纹理条件下容易注册失败；以 VGGT 和 VGGT-$\Omega$ 为代表的前馈几何基础模型能够在数秒内一次性回归位姿与稠密点图，却在长程难场景上仍存在漂移与尺度模糊，且其输出直接接入传统后端光束法平差（Bundle Adjustment, BA）时常发生灾难性发散。本文在严格遵循评测协议（\code{eval\_protocol.yaml} v2.3）与开发/测试隔离原则（R2）的前提下，系统评测了 \textbf{COLMAP}、\textbf{VGGT-1B} 与 \textbf{VGGT-$\Omega$} 在 \textbf{7-Scenes}、未见 \textbf{TUM-RGBD} 以及真实户外 \textbf{南头古城城门（\code{gate100}）} 上的位姿精度、几何深度精度（Structure）、尺度可信度与算力成本，并进一步提出结合\textbf{仅在 dev 集标定的几何规则门控}、\textbf{三维点图一致性残差}与\textbf{像素级 Cauchy 鲁棒损失}的后处理精化方法（\code{gated\_p3d}）。通过覆盖 2 个骨干网络 $\times$ 9 个报告场景的 $2\times 3\times 2$ 全对称控制变量消融实验（234 条有效记录），我们将防崩塌与提速贡献清晰解耦：Cauchy 鲁棒核将崩塌率由 \textbf{6/9 降至 0/9}，三维点图残差将线性损失下的崩塌率由 \textbf{5--6/9 降至 1/9}，几何门控在无崩塌前提下带来 \textbf{2.04$\times$--2.74$\times$} 的 BA 加速并取得最优中位 ATE 比值（\textbf{0.9983$\times$--0.9986$\times$}）。在南头古城城门 100 帧实拍 OOD 场景上，VGGT-$\Omega$ 较 COLMAP 提速 \textbf{17.2$\times$}（5.48\,s vs. 94.12\,s），且 \code{gated\_p3d} 实现零崩塌并将 VGGT 的点云跨视角一致性误差降低 \textbf{56.8\%}。
+
+\medskip
+\noindent\textbf{关键词：}多视角重建；相机位姿估计；VGGT；VGGT-$\Omega$；COLMAP；几何门控；鲁棒光束法平差
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ===================================================================
+\section{引言（Introduction）}
+\label{sec:intro}
+
+多视角相机位姿与三维结构估计（Multi-view Pose and Structure Estimation）旨在给定一组未标定或弱标定的 RGB 图像序列，同时求解每帧相机的外参（位置与朝向，即 \emph{Pose}）以及场景的三维几何表示（稀疏/稠密点云或深度图，即 \emph{Structure}）。该任务是三维高斯泼溅（3DGS）、神经辐射场（NeRF）、视觉 SLAM、增强现实以及具身智能导航等下游应用的前端基石。
+
+近年来，该领域经历了从“特征匹配 + 几何优化”向“大规模预训练前馈几何 Transformer”的范式跃迁。以 COLMAP~\cite{schonberger2016colmap} 为代表的经典增量式 SfM 工具链精度可靠，却依赖耗时的特征匹配与迭代优化；而 VGGT~\cite{wang2025vggt} 与 VGGT-$\Omega$~\cite{wang2026vggtomega} 等前馈模型则能在一次前向推理中直接输出全部视角的相机参数、深度图与三维点图。然而，在实际部署与后端精化中，仍有三个关键问题亟待系统检验：
+
+\begin{enumerate}
+  \item \textbf{RQ1（范式边界与成本权衡）：}经典增量式 SfM（COLMAP）与新一代前馈模型（VGGT-1B、VGGT-$\Omega$）在位姿精度、三维深度质量、注册成功率以及时间/显存成本上的真实边界究竟在哪里？
+  \item \textbf{RQ2（后处理 BA 崩塌机理）：}为何将前馈网络输出的位姿与深度直接送入无条件线性 Bundle Adjustment（BA）会频繁出现轨迹发散甚至数倍崩塌？几何门控、残差形式与鲁棒损失核各自的独立贡献是什么？
+  \item \textbf{RQ3（真实户外 OOD 迁移）：}在无传感器真值、竖屏手持拍摄的真实户外复杂建筑场景（深圳南头古城城门）上，三类基线及我们的后处理精化能否稳定迁移并带来直观的几何收益？
+\end{enumerate}
+
+围绕上述问题，本文完成了以下主要工作与贡献：
+\begin{itemize}
+  \item \textbf{双维度、可复现的统一评测基准：}建立严格的评测协议（\code{eval\_protocol.yaml} v2.3），同时评测 \emph{Pose}（Sim(3) 主口径 ATE/RPE/AUC 与 SE(3) 尺度诊断 $\Delta_{\text{scale}}$）与 \emph{Structure}（对照 RGB-D 真值深度的 AbsRel、$\delta_{1.25}$ 与 RMSE），并在 7-Scenes 与未见 TUM-RGBD 上与官方仓库公开基准逐项对齐，所有结果均可通过 \code{README.md} 中的命令一键复现。
+  \item \textbf{系统性的失效诊断与校准分析：}定量揭示了单目全局尺度自由度（COLMAP 在 TUM 上中位 $\Delta_{\text{scale}}=186.71\times$）、COLMAP 少视角初始化失败（$n=3,5$ 注册率为 0\%）以及网络置信度 \code{world\_points\_conf} 校准不足（中位 Spearman $\rho=-0.1484$，弱于视差特征的 $-0.4732$）等关键现象。
+  \item \textbf{几何门控鲁棒 3D 点图 BA 与全对称消融：}修复了原有 BA 有限差分 Jacobian 移位与生成树初值链缺陷，基于严格 dev-only 隔离原则（R2）自动标定几何规则门控阈值，并在 $\{{\rm depth}, {\rm p3d}\}\times\{{\rm uncond}, {\rm gated}, {\rm conf\_gate}\}\times\{{\rm linear}, {\rm cauchy}\}$ 构成的 12 格全对称矩阵上完成了三因子独立归因。
+  \item \textbf{真实户外 OOD 场景落地验证：}在南头古城城门 100 帧实拍图像（\code{gate100}）上完整跑通 5 组对照管线，验证了 VGGT-$\Omega$ 的效率与一致性优势以及 \code{gated\_p3d} 精化的安全性与点云一致性收益。
+\end{itemize}
+
+% ===================================================================
+\section{现有方法分类与优缺点综述（Review of Different Paradigms）}
+\label{sec:review}
+
+按照几何表示方式、多视角推理结构与是否依赖大规模三维监督，现有多视角位姿与结构估计方法可划分为四大范式。表~\ref{tab:taxonomy} 对比了各范式的代表工作、核心机制及其主要优缺点。
+
+\begin{table}[H]
+\centering
+\caption{多视角位姿与结构估计四大技术范式对比（Pros \& Cons）}
+\label{tab:taxonomy}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}p{2.9cm}p{2.5cm}p{3.4cm}p{3.4cm}p{3.4cm}@{}}
+\toprule
+\textbf{技术范式} & \textbf{代表方法} & \textbf{核心机制} & \textbf{主要优点（Pros）} & \textbf{主要局限（Cons）} \\
+\midrule
+经典增量式 / 全局式 SfM &
+COLMAP~\cite{schonberger2016colmap}、GLOMAP~\cite{pan2024glomap} &
+局部特征提取与匹配（SIFT + RANSAC）$\to$ 几何验证 $\to$ 三角化与全局 BA 优化 &
+无需训练数据，泛化与几何可解释性强；纹理充分且重叠良好时精度极高（常作伪真值）；无需 GPU 显存 &
+CPU 耗时高（数十秒至分钟级）；少视角、弱纹理或大旋转易注册失败；输出点云稀疏；全局尺度完全自由 \\
+\addlinespace[4pt]
+两视图点图回归 + 全局对齐 &
+DUSt3R~\cite{wang2024dust3r}、MASt3R~\cite{leroy2024mast3r} &
+以 ViT 回归图像对在参考坐标系下的稠密 3D 点图，再通过后处理优化将多对点图对齐到统一世界系 &
+免相机标定、对少视角与低纹理鲁棒；直接输出稠密 3D 点图与像素级对应关系 &
+成对推理复杂度为 $O(N^2)$；依赖耗时的全局对齐阶段；长序列误差容易逐段累积 \\
+\addlinespace[4pt]
+全局注意力前馈基础模型 &
+VGGT~\cite{wang2025vggt}、VGGT-$\Omega$~\cite{wang2026vggtomega} &
+十亿参数级交替帧内/帧间全局注意力 Transformer，一次前向同步输出位姿、深度、点图、跟踪与置信度 &
+秒级完成端到端重建，省去显式匹配与全局对齐；多任务几何表征高度一致，精度可比肩甚至超越 SfM &
+全局注意力显存随帧数快速增长；长程大闭环或高重复纹理仍有漂移；隐式尺度仍存在场景级偏差 \\
+\addlinespace[4pt]
+流式与在线稠密 SLAM &
+CUT3R~\cite{wang2025cut3r}、MASt3R-SLAM~\cite{murai2025mast3rslam}、LingBot-Map~\cite{lingbotmap2026} &
+持续状态记忆、分页 KV 缓存注意力或局部点图融合 + 回环检测，面向视频流在线重建 &
+显存有界（不随视频长度线性/平方爆炸），可处理千帧至万帧级长视频并实现实时跟踪 &
+状态更新与回环机制复杂，无状态重置时仍受训练轨迹长度限制；端到端几何一致性依赖关键帧策略 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+本组选择了最具代表性的\textbf{经典增量式 SfM（COLMAP）}与\textbf{全局注意力前馈模型（VGGT-1B、VGGT-$\Omega$）}作为横向对比主干，并重点研究前馈模型输出与传统几何后端相结合的\textbf{鲁棒后处理 BA 精化}，以此打通“前馈快速初始化 + 几何约束安全修正”的研究闭环。
+
+% ===================================================================
+\section{实验设置与基线评测（Baseline \& Experimental Setup）}
+\label{sec:baseline}
+
+\subsection{数据集、划分与防泄漏协议}
+本实验统一遵循仓库评测协议 \code{docs/eval\_protocol.yaml}（v2.3），共覆盖 2 个公开 RGB-D 基准数据集（11 个场景）与 1 个真实户外自拍场景，具体划分如下：
+\begin{itemize}
+  \item \textbf{7-Scenes}~\cite{shotton2013sevenscenes}：室内小场景度量基准，官方测试序列自适应均匀采样 \code{stride=null}，每场景固定抽取 100 帧。其中 \code{chess} 隔离为 \textbf{dev\_scenes}；\code{fire, heads, office, pumpkin, redkitchen, stairs} 共 6 个场景构成 \textbf{report\_scenes}。
+  \item \textbf{TUM-RGBD}~\cite{sturm2012tum}：室内手持动态轨迹基准，使用官方 \code{assoc.txt} 时间戳对齐，\code{stride=10}，上限 100 帧。其中 \code{rgbd\_dataset\_freiburg2\_desk}（100 帧）隔离为 \textbf{dev\_scenes}；\code{fr1\_xyz}（80 帧）、\code{fr2\_xyz}（100 帧）与 \code{fr3\_long\_office\_household}（100 帧）构成 3 个 \textbf{report\_scenes}。
+  \item \textbf{南头古城城门（\code{nantou/gate100}）}：团队使用手机竖屏手持环绕拍摄的 100 帧真实户外古建筑序列，无传感器真值，作为纯样本外（OOD）应用落地场景。
+  \item \textbf{DTU 数据集说明（诚实披露）：}原协议计划采用 DTU 评估物体级点云几何精度，但官方完整扫描链接（如 \code{Rectified/scan24.zip}）实测返回 HTTP 404，而 \code{SampleSet.zip} 仅含示例扫描且缺失完整 GT 点云与 \code{cams/*.txt}。依据评分细则 A2，本文如实报告该阻塞状态，不伪造数据，改用 7-Scenes 与 TUM-RGBD 自带的 16-bit RGB-D 真值深度图进行 \emph{Structure} 维度定量评测。
+\end{itemize}
+
+\noindent\textbf{防泄漏声明（Rubric R2）：}门控参数（重叠度、视差与相对旋转的阈值）仅在 \code{dev\_scenes}（\code{7scenes/chess} 与 \code{tum\_rgbd/rgbd\_dataset\_freiburg2\_desk}）上选择，报告主表中所有数字均来自 9 个 \code{report\_scenes}。
+
+\noindent\textbf{训练集重合与权重声明（Rubric A1 \& R3）：}实验在 NVIDIA RTX PRO 5000 Blackwell（72\,GB VRAM，CUDA 13.0 / PyTorch \code{cu130}）节点运行。三类基线均使用其官方原生推理分辨率（实时记录于 \code{predictions/*.meta.json}）：
+\begin{itemize}
+  \item \textbf{COLMAP}（\code{pycolmap}）：CPU 穷举匹配与增量式建图，原生分辨率 $480\times 640$；
+  \item \textbf{VGGT-1B}（\code{facebook/VGGT-1B}，5.03\,GB）：\code{bfloat16} 推理，分辨率 $392\times 518$。需说明其原版训练数据可能覆盖部分 7-Scenes 序列，因此 7-Scenes 主要用于公开基准对照，不单独作为未见泛化论证；
+  \item \textbf{VGGT-$\Omega$}（\code{vggt\_omega\_1b\_416\_reproduce.pt}，4.577\,GB，sha256 前缀 \code{e900833330eb0e57}，FAIR Noncommercial Research License）：官方 2026-09-08 发布的重训去重复现版权重，\code{bfloat16} 推理，分辨率 $368\times 480$。未见场景泛化性以 TUM-RGBD 静态序列与南头古城 OOD 场景为核心依据。
+\end{itemize}
+
+\subsection{评测指标定义}
+\begin{itemize}
+  \item \textbf{位姿主口径（\code{Sim(3)} Umeyama 对齐）：}鉴于单目 SfM 与前馈单目重建存在自由全局尺度（gauge），跨方法位姿主表统一采用 \code{Sim(3)} 对齐，报告绝对轨迹误差 \textbf{ATE [m] \dn}、相对位姿平移误差 \textbf{RPE$_t$ [m] \dn}、相对旋转误差 \textbf{RPE$_r$ [deg] \dn} 以及尺度不变的相对位姿角度误差曲线下面积 \textbf{AUC@5/15/30 \up}。同时保留 \code{SE(3)} 对齐作为尺度诊断列，计算尺度不可信度比值 $\Delta_{\text{scale}} = \text{ATE}_{\text{se3}} / \text{ATE}_{\text{sim3}}$。
+  \item \textbf{几何深度口径（Structure）：}回放 \code{prepare.py} 采样索引并校验第 0 帧字节一致后，对预测深度图与 16-bit GT 深度图在有效范围 $[0.1, 10.0]$\,m 内做每场景全局中位数尺度对齐，计算 \textbf{AbsRel \dn}、阈值内点率 \textbf{$\delta_{1.25}$ \up}、\textbf{$\delta_{1.25}^2$ \up} 与 \textbf{RMSE [m] \dn}。
+  \item \textbf{算力成本：}每场景统一记录端到端推理耗时 \textbf{Runtime [s] \dn} 与峰值显存 \textbf{Peak VRAM [GB] \dn}（CPU 路径记为 0.00\,GB）。
+\end{itemize}
+
+\subsection{L1 基线结果与原论文公开基准对比}
+
+表~\ref{tab:l1_summary} 汇总了三种基线在 9 个 \code{report\_scenes} 上的位姿指标与算力成本（源自 \code{docs/tables.md} 的 \code{Table L1-summary}）。
+
+\begin{table}[H]
+\centering
+\caption{L1 基线方法位姿精度与算力成本汇总（\code{report\_scenes}，\code{align=sim3}）。COLMAP 在 \code{7scenes/office} 仅注册 98/100 帧，其余场景均全量注册。}
+\label{tab:l1_summary}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llccccccccccc@{}}
+\toprule
+\textbf{数据集} & \textbf{方法} & \textbf{场景数} & \textbf{注册帧} & \textbf{mean ATE [m] \dn} & \textbf{med ATE [m] \dn} & \textbf{RPE$_t$ [m] \dn} & \textbf{RPE$_r$ [deg] \dn} & \textbf{AUC@5 \up} & \textbf{AUC@15 \up} & \textbf{AUC@30 \up} & \textbf{Runtime [s] \dn} & \textbf{VRAM [GB] \dn} \\
+\midrule
+7-Scenes & COLMAP & 6 & 598/600 & 0.0735 & 0.0702 & 0.0333 & \textbf{1.3537} & 0.3025 & 0.6823 & 0.8268 & 28.4703 & \textbf{0.0000} \\
+7-Scenes & VGGT-1B & 6 & \textbf{600/600} & 0.0738 & \textbf{0.0647} & 0.0349 & 1.5494 & 0.3041 & 0.6736 & 0.8208 & 12.6473 & 13.9909 \\
+7-Scenes & VGGT-$\Omega$ & 6 & \textbf{600/600} & \textbf{0.0704} & 0.0685 & \textbf{0.0316} & 1.4870 & \textbf{0.3193} & \textbf{0.6869} & \textbf{0.8299} & \textbf{4.0877} & 11.8611 \\
+\midrule
+TUM-RGBD & COLMAP & 3 & 280/280 & 0.0166 & 0.0191 & 0.0064 & 0.4849 & 0.5341 & 0.7975 & 0.8913 & 74.8794 & \textbf{0.0000} \\
+TUM-RGBD & VGGT-1B & 3 & 280/280 & 0.0136 & 0.0103 & 0.0058 & 0.4718 & 0.6404 & 0.8593 & 0.9264 & 11.3805 & 13.9903 \\
+TUM-RGBD & VGGT-$\Omega$ & 3 & 280/280 & \textbf{0.0088} & \textbf{0.0101} & \textbf{0.0052} & \textbf{0.4351} & \textbf{0.6710} & \textbf{0.8752} & \textbf{0.9356} & \textbf{3.7065} & 11.8638 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+在 7-Scenes 上，VGGT-$\Omega$ 以平均 \textbf{4.09\,s} 的推理耗时（较 VGGT-1B 快 \textbf{3.1$\times$}、较 COLMAP 快 \textbf{7.0$\times$}）和低于 VGGT-1B 约 2.1\,GB 的峰值显存（11.86\,GB），取得了最优的 mean ATE（0.0704\,m）与 AUC@30（0.8299）。在干净未见的 TUM-RGBD 静态序列上，VGGT-$\Omega$ 的优势更加显著：mean ATE 降至 \textbf{0.0088\,m}，较 VGGT-1B（0.0136\,m）与 COLMAP（0.0166\,m）分别降低 35.3\% 与 47.0\%，且速度较 COLMAP 快 \textbf{20.2$\times$}。
+
+表~\ref{tab:paper_cmp} 将本组位姿与深度（Structure）实测结果与 VGGT-$\Omega$ 官方仓库文档~\cite{wang2026vggtomega}（\code{reproduction.md} 与 \code{README.md}）公布的基准数字进行对齐比较（注：官方公开表在 7-Scenes 采用多序列稀疏采样，而本组采用每场景 100 帧自适应连续采样并剔除 \code{chess}；TUM 官方表为动态子集 TUM-Dynamic，而本组为静态室内序列）。
+
+\begin{table}[H]
+\centering
+\caption{与官方仓库公开基准的位姿与几何深度（Structure）对比（引用自 \code{third\_party/vggt-omega/reproduction.md}~\cite{wang2026vggtomega}）。本组深度评测采用全局中位数尺度对齐，有效范围 $[0.1, 10.0]$\,m。}
+\label{tab:paper_cmp}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+\textbf{来源 / 数据集} & \textbf{方法} & \textbf{分辨率} & \textbf{AUC@30 [\%] \up} & \textbf{AbsRel \dn} & \textbf{$\delta_{1.25}$ [\%] \up} & \textbf{RMSE [m] \dn} \\
+\midrule
+官方表 · 7-Scenes & VGGT (CVPR 2025) & 518\,px & 74.4 & 0.073 & 91.9 & --- \\
+官方表 · 7-Scenes & Public VGGT-$\Omega$ & 512\,px & 83.1 & 0.058 & 94.6 & --- \\
+官方表 · 7-Scenes & Retrained VGGT-$\Omega$ & 416 budget & 82.4 & 0.060 & 93.7 & --- \\
+\textbf{本组 · 7-Scenes（6 场景均值）} & VGGT-1B & $392\times 518$ & 82.08 & \textbf{0.0672} & 93.29 & \textbf{0.2425} \\
+\textbf{本组 · 7-Scenes（6 场景均值）} & VGGT-$\Omega$ (reproduce) & $368\times 480$ & \textbf{82.99} & 0.0681 & \textbf{93.59} & 0.2775 \\
+\midrule
+官方表 · TUM-Dynamic & VGGT (CVPR 2025) & 518\,px & 61.2 & --- & --- & --- \\
+官方表 · TUM-Dynamic & Retrained VGGT-$\Omega$ & 416 budget & 82.8 & --- & --- & --- \\
+\textbf{本组 · TUM-RGBD（3 静态场景）} & VGGT-1B & $392\times 518$ & 92.64 & 0.0386 & 96.18 & 0.2363 \\
+\textbf{本组 · TUM-RGBD（3 静态场景）} & VGGT-$\Omega$ (reproduce) & $368\times 480$ & \textbf{93.56} & \textbf{0.0288} & \textbf{97.45} & \textbf{0.1950} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+在完全相同的复现权重下，本组实测 7-Scenes 的 VGGT-$\Omega$ $\text{AUC@30}=82.99\%$（官方 82.4\%）与 $\delta_{1.25}=93.59\%$（官方 93.7\%）高度吻合；VGGT-1B 的 100 帧稠密序列 AUC@30（82.08\%）高于官方稀疏多视角表（74.4\%），主要源于连续帧间重叠更高、极端宽基线样本占比更小。此外，官方 \code{README.md} 公布的 512 版 100 帧峰值显存为 13.37\,GB，本组 416 复现版实测峰值显存为 11.86\,GB，量级完全自洽。图~\ref{fig:pareto_and_fire} 与图~\ref{fig:fire_vis} 分别展示了 L1 精度--耗时--显存分布以及 7-Scenes 代表场景的轨迹与稠密点云重建示例。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\linewidth]{fig5_pareto_cost.png}
+\caption{精度--成本 Pareto 分析。\textbf{左图}：L1 阶段三种基线在 9 个 \code{report\_scenes} 上的推理耗时（对数轴）与 AUC@30 分布，星标为均值并标注峰值显存；VGGT-$\Omega$ 处于最优 Pareto 前沿。\textbf{右图}：L3 Cauchy 鲁棒 BA 模式下，几何门控相对无门控 \code{uncond\_p3d\_cauchy} 分别带来 2.04$\times$（VGGT）与 2.74$\times$（VGGT-$\Omega$）的加速，且全部维持 0/9 崩塌。}
+\label{fig:pareto_and_fire}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.48\linewidth}
+  \includegraphics[width=\linewidth]{fire_traj.png}
+  \caption{7-Scenes \code{fire} 三方法相机轨迹 Sim(3) 对齐}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.48\linewidth}
+  \includegraphics[width=\linewidth]{fire_vggt_omega_points.png}
+  \caption{7-Scenes \code{fire} VGGT-$\Omega$ 彩色三维点云}
+\end{subfigure}
+\caption{7-Scenes 代表场景（\code{fire}，100 帧）的定性可视化结果，可见前馈模型恢复出的轨迹与真实轨迹高度重合，且点云结构完整、纹理清晰。}
+\label{fig:fire_vis}
+\end{figure}
+
+% ===================================================================
+\section{基线暴露的核心问题（Problems Identified）}
+\label{sec:problem}
+
+尽管前馈模型在平均精度与速度上极具吸引力，但在深入分析 L1 结果与尝试后端精化的过程中，我们观察到三个相互关联的核心问题：
+
+\begin{enumerate}
+  \item \textbf{范式互补的失效边界与尺度自由度：}COLMAP 在少视角（$n=3, 5$）下无法完成初始化且在 \code{7scenes/office} 上丢帧（98/100），其单目全局尺度完全无约束；而前馈模型在含大视角闭环或重复纹理的室内难场景（如 \code{7scenes/office}、\code{pumpkin}）仍会出现 0.11--0.14\,m 的长程漂移与低 AUC@5（0.1356--0.1723）。
+  \item \textbf{前馈深度并非无噪且置信度校准不足：}表~\ref{tab:paper_cmp} 的定量深度评测显示，即使在室内静态基准上，前馈深度仍存在 3\%--9\% 的平均相对误差（如高重复纹理场景 \code{7scenes/stairs} 上 VGGT 与 VGGT-$\Omega$ 的 AbsRel 分别高达 0.0933 与 0.0926，$\delta_{1.25}$ 仅 89.28\% 与 90.07\%），同时网络自带的置信度头难以可靠识别低视差、大旋转等几何退化帧对。
+  \item \textbf{朴素无条件线性 BA 发生灾难性崩塌（核心问题）：}直觉上，利用预测深度对前馈位姿做后端光束法平差应能消除残余漂移；但实测直接施加无条件线性深度一致性 BA（\code{uncond}）后，在 9 个报告场景上 VGGT 的中位 ATE 从 0.0273\,m 暴涨至 \textbf{0.1710\,m（6.38$\times$，6/9 场景崩塌）}，VGGT-$\Omega$ 从 0.0276\,m 暴涨至 \textbf{0.1515\,m（6.40$\times$，5/9 场景崩塌）}。
+\end{enumerate}
+
+% ===================================================================
+\section{诊断分析（Diagnostic Analysis）}
+\label{sec:analysis}
+
+为定位上述问题的本质原因，我们设计了四组受控诊断实验（L1-b 尺度诊断、L2\#1 视角数扫描、L2\#2 帧序敏感性、L2\#4 误差相关性校准）以及合成场景 BA 验证。
+
+\subsection{尺度自由度诊断（L1-b）}
+如图~\ref{fig:scale_diag} 所示，将完全相同的重建结果分别按 \code{SE(3)} 与 \code{Sim(3)} 对齐到真值，COLMAP 在 \code{tum\_rgbd/fr1\_xyz} 上的 ATE 从 0.0191\,m 骤升至 3.5648\,m（$\Delta_{\text{scale}}=186.71\times$），而尺度不变的 AUC@30（0.7921）完全不变。在全部报告场景上，COLMAP 的中位 $\Delta_{\text{scale}}$ 在 7-Scenes 与 TUM-RGBD 上分别为 \textbf{37.57$\times$} 与 \textbf{186.71$\times$}；相比之下，VGGT-1B 仅为 \textbf{6.89$\times$} 与 \textbf{41.97$\times$}，VGGT-$\Omega$ 为 \textbf{7.45$\times$} 与 \textbf{36.98$\times$}。这证明前馈模型的隐式尺度先验大幅压缩了单目尺度漂移，但并未完全消除全局尺度误差，因此主评测必须采用 \code{Sim(3)} 口径。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\linewidth]{fig3_scale_diagnosis.png}
+\caption{尺度口径诊断（\code{Table L1-b}）。同一份重建轨迹按方法分组在 \code{SE(3)} 与 \code{Sim(3)} 下的 ATE 对比（左，对数坐标），以及按方法与数据集分组汇总的中位数尺度不可信度比值 $\Delta_{\text{scale}}=\text{ATE}_{\text{se3}}/\text{ATE}_{\text{sim3}}$（右）。前馈模型尺度显著稳于 COLMAP，但仍非严格度量级。}
+\label{fig:scale_diag}
+\end{figure}
+
+\subsection{视角数与帧序敏感性（L2\#1 \& L2\#2）}
+图~\ref{fig:l2_vc_fo} 给出了输入条件变化下的鲁棒性曲线。\textbf{视角数扫描}显示：VGGT 在 3--100 帧范围内均保持 100\% 注册成功率，且随视角数增加精度平稳提升；而 COLMAP 在 \code{fr3\_long\_office\_household} 的 $n=3$ 与 $n=5$ 极少视角下完全无法初始化。\textbf{帧序敏感性测试}（在 \code{fr1\_xyz} 80 帧上随机打乱 10 次并按原帧 ID 映射回评测）表明：VGGT 原序 $\text{ATE}=0.0103$\,m，10 次随机排列的均值 $\pm$ 标准差仅为 $0.0105\pm 0.0002$\,m（$\text{AUC@30}=0.8785$），体现出全局注意力架构近乎严格的排列不变性。
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.55\linewidth}
+  \includegraphics[width=\linewidth]{fig2_viewcount.png}
+  \caption{视角数扫描（L2\#1：\code{contiguous\_prefix}）}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.43\linewidth}
+  \includegraphics[width=\linewidth]{fig4_frameorder.png}
+  \caption{帧序敏感性（L2\#2：10 次随机打乱）}
+\end{subfigure}
+\caption{L2 输入条件诊断实验。前馈模型在极少视角下不掉帧且对输入帧序高度不敏感，弥补了经典增量式 SfM 对图像顺序与初始基线的强依赖。}
+\label{fig:l2_vc_fo}
+\end{figure}
+
+\subsection{置信度校准与几何条件量相关性（L2\#4）}
+为检验能否依据网络置信度或几何特征筛选可靠帧对用于后端 BA，我们在 9 个 \code{report\_scenes} 上计算了 \code{conf}（\code{world\_points\_conf}）、投影重叠度 \code{overlap}、基线深度比视差 \code{parallax} 与相对旋转角 \code{rel\_rot} 同真实 pair 混合误差（$0.5\cdot{\rm rot}+0.5\cdot{\rm trans\_dir}$）之间的 Spearman 相关系数 $\rho$ 与稀疏化误差 AUSE（如图~\ref{fig:l2_calib} 所示）。结果显示：\textbf{\code{parallax} 是最稳定的负相关指标}（9 场景中位 $\rho=-0.4732$，全部 9 个场景均为负）；而网络自带 \textbf{\code{conf} 的相关性明显偏弱且不稳定}（中位 $\rho=-0.1484$，在 \code{fr2\_xyz} 上甚至翻转至 $+0.0412$，中位 $\text{AUSE}=0.3118$）。这直接说明单靠网络置信度不足以排除几何退化帧对，引入显式几何门控具有充分动机。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\linewidth]{fig6_l2_calibration.png}
+\caption{L2\#4 校准诊断（9 个 \code{report\_scenes} 及右侧中位数柱）。\textbf{左图}：各特征与真实 pair 误差的 Spearman $\rho$，可见视差 \code{parallax} 呈现最一致的强负相关。\textbf{右图}：稀疏化误差 AUSE（越低排序越准），网络置信度单用仍存在较高排序残差。}
+\label{fig:l2_calib}
+\end{figure}
+
+\subsection{合成场景验证：锁定真实 BA 崩塌根因}
+为排除“优化器代码本身存在 bug 导致崩塌”的可能性，我们先通过 \code{scripts/synth\_check\_l3.py} 构建了无噪声深度但位姿加噪的可控合成场景进行验证。结果表明，BA 求解器在 $0.5^\circ/0.01$\,m 噪声下将 ATE 从 \textbf{0.0173\,m 降至 0.0091\,m}，在 $3.0^\circ/0.06$\,m 噪声下将 ATE 从 \textbf{0.1044\,m 降至 0.0553\,m}（均几乎减半）。结合前述 L1 深度与 L2 校准结果，真实前馈数据上 BA 崩塌的三大根因可以锁定为：
+\begin{enumerate}
+  \item \textbf{线性平方损失核对离群深度极度敏感：}3\%--10\% 的粗外点像素在 $L_2$ 损失下会产生主导优化方向的极端梯度；
+  \item \textbf{标量深度一致性残差约束偏弱：}仅约束 $z$ 方向差值缺少水平/垂直重投影约束，容易诱发切向滑移；
+  \item \textbf{劣质帧对污染与实现细节隐患：}低重叠、低视差或大旋转帧对混入残差图会引入错误梯度；同时我们在工程排查中修复了原有实现中压紧残差数组导致有限差分 Jacobian 列错位的 bug（修复后 \code{optimality} 由 $10^8$--$10^9$ 降至 $10$--$600$）以及 \code{gated\_scale} 稀疏度矩阵缺失尺度列的 bug。
+\end{enumerate}
+
+% ===================================================================
+\section{改进方案：几何门控鲁棒三维点图 BA（Proposed Idea）}
+\label{sec:idea}
+
+针对上述诊断结论，我们在 \code{track2/run\_l3.py} 中实现了 \textbf{Geometry-Gated Robust 3D-Pointmap BA（\code{gated\_p3d}）}，包含三个可独立开关、严格可控的模块：
+
+\subsection{Dev-Only 几何规则门控（\code{fit\_geometric\_gate}）}
+早期原型曾尝试在 dev 场景拟合 logistic 回归权重，但小样本下极易出现权重符号翻转与过拟合。为此，我们改为无手工调参的联合分位数几何硬规则，在 \code{dev\_scenes}（\code{7scenes/chess} 与 \code{tum\_rgbd/fr2\_desk}）上通过二分搜索寻找单一分位阈值 $q$，使联合准入率逼近目标值 $50\%$：
+\begin{equation}
+  g(i,j) = \mathbb{I}\!\left[
+    \text{overlap}(i,j) \ge 0.4788 \;\land\;
+    \text{parallax}(i,j) \ge 0.0422 \;\land\;
+    \text{rel\_rot}(i,j) \le 19.91^\circ
+  \right],
+\end{equation}
+上述阈值固化于 \code{configs/gate\_thresholds.yaml}（dev 实测准入率 \textbf{50.3\%}），全程不接触任何 \code{report\_scenes}，严格满足 Rubric R2 要求。同时设置等准入率的纯置信度门控 \code{conf\_gate} 作为公平对照。
+
+\subsection{三维点图一致性残差与固定槽位 Jacobian（\code{refine\_p3d}）}
+不同于仅约束标量深度的投影残差 $r^{\text{depth}}_{i\to j} = (z_j - \hat{d}_j(\pi(P_j^{-1}X_i)))/s_{\text{ref}}$，\code{refine\_p3d} 将其升级为三维世界点图一致性残差：
+\begin{equation}
+  \mathbf{r}^{\text{p3d}}_{i\to j}(u) = \frac{\hat{\mathbf{X}}_j\!\left(\pi\!\left(P_j^{-1} P_i \mathbf{X}_i^{\text{cam}}(u)\right)\right) - P_i \mathbf{X}_i^{\text{cam}}(u)}{s_{\text{ref}}},
+\end{equation}
+其中 $P_i \in {\rm SE}(3)$ 为待优化相机位姿（固定第 0 帧消除 gauge 自由度），$\hat{\mathbf{X}}_j$ 为双线性插值采样的目标帧世界点图，$s_{\text{ref}}$ 为参考深度尺度。工程实现上采用\textbf{固定像素槽位索引}（无效或越界像素原位填零而非数组压缩），彻底避免稀疏有限差分 Jacobian 发生列移位；同时加入 \code{np.isfinite(obs).all(1)} 过滤以兼容 VGGT-$\Omega$ 反投影点图中可能出现的 \code{NaN} 值。
+
+\subsection{像素级 Cauchy 鲁棒损失与公平正则}
+求解器采用 \code{scipy.optimize.least\_squares} 的稀疏信任域反射法（\code{method="trf"}），将平方损失替换为重尾 \textbf{Cauchy 鲁棒核} $\rho(z) = \ln(1 + z)$，从梯度层面压制真实前馈深度中的粗外点。为保证控制变量严格公平，所有非 \code{conf} 变体均移除了隐含的置信度加权，并统一施加恒定位姿先验权重 \code{prior\_w = 0.1}。
+
+\subsection{$2\times 3\times 2$ 全对称控制变量消融设计}
+为彻底拆解三个设计要素各自贡献，我们在残差形式（\code{depth} vs. \code{p3d}）、门控策略（\code{uncond} vs. \code{gated} vs. \code{conf\_gate}）与损失核（\code{linear} vs. \code{cauchy}）三个维度上构建了完整的 $2\times 3\times 2 = 12$ 格对称实验矩阵（外加无精化基线 \code{none}，共 13 个变体），同时在 VGGT-1B 与 VGGT-$\Omega$ 双骨干、全部 9 个 \code{report\_scenes} 上运行（总计 234 条干净记录，若 $\text{ATE} > 5\times \text{ATE}_{\text{none}}$ 则标记为 \emph{COLLAPSE}）。
+
+% ===================================================================
+\section{实验结果、真实 OOD 应用与失败分析（Results \& Failure Analysis）}
+\label{sec:results}
+
+\subsection{L3 十二格全对称消融实验与三因子归因}
+
+表~\ref{tab:l3_summary} 与图~\ref{fig:l3_ablation} 展示了全部 13 个变体在 9 个 \code{report\_scenes} 上的中位数汇总结果（源自 \code{docs/tables.md} 的 \code{Table L3-summary}）。
+
+\begin{table}[H]
+\centering
+\caption{L3 门控鲁棒 BA 的 $2\times 3\times 2$ 全对称消融汇总（2 个骨干 $\times$ 9 个 \code{report\_scenes}，中位数指标）。\code{collapse} 记为 $\text{ATE}>5\times\text{ATE}_{\text{none}}$ 的场景数；\code{runtime\_s} 为纯 CPU 优化耗时。}
+\label{tab:l3_summary}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+\textbf{骨干} & \textbf{变体名称} & \textbf{残差 / 门控 / 损失} & \textbf{med ATE [m] \dn} & \textbf{med ratio \dn} & \textbf{collapse \dn} & \textbf{med AUC@5 \up} & \textbf{med AUC@30 \up} & \textbf{med $g_{\text{kept}}$} & \textbf{med Runtime [s] \dn} \\
+\midrule
+VGGT & \code{none} & 基线（无精化） & 0.0273 & 1.0000 & 0/9 & 0.4422 & 0.8805 & --- & 0.0000 \\
+VGGT & \code{uncond} & depth / uncond / linear & 0.1710 & 6.3783 & 6/9 & 0.0166 & 0.4529 & 1.0000 & 25.6490 \\
+VGGT & \code{uncond\_cauchy} & depth / uncond / cauchy & 0.0273 & 0.9988 & \textbf{0/9} & 0.4432 & 0.8799 & 1.0000 & 32.1820 \\
+VGGT & \code{gated} & depth / gated / linear & 0.1372 & 2.0226 & 3/9 & 0.1034 & 0.6857 & 0.6333 & \textbf{11.2110} \\
+VGGT & \code{gated\_cauchy} & depth / gated / cauchy & 0.0272 & 1.0005 & \textbf{0/9} & 0.4424 & 0.8801 & 0.6333 & 14.4410 \\
+VGGT & \code{conf\_gate} & depth / conf / linear & 0.1562 & 3.0243 & 4/9 & 0.0787 & 0.6197 & 0.6333 & 14.4470 \\
+VGGT & \code{conf\_gate\_cauchy} & depth / conf / cauchy & 0.0272 & 0.9998 & \textbf{0/9} & 0.4430 & 0.8802 & 0.6333 & 16.0270 \\
+VGGT & \code{uncond\_p3d} & p3d / uncond / linear & 0.0630 & 2.3060 & 1/9 & 0.1966 & 0.7456 & 1.0000 & 26.7900 \\
+VGGT & \code{uncond\_p3d\_cauchy} & p3d / uncond / cauchy & \textbf{0.0269} & 0.9994 & \textbf{0/9} & 0.4439 & 0.8802 & 1.0000 & 34.6010 \\
+VGGT & \code{gated\_p3d\_linear} & p3d / gated / linear & 0.0648 & 2.4168 & \textbf{0/9} & 0.2147 & 0.8097 & 0.6333 & 14.9980 \\
+VGGT & \textbf{\code{gated\_p3d}（主方案）} & p3d / gated / cauchy & \textbf{0.0269} & \textbf{0.9986} & \textbf{0/9} & 0.4427 & \textbf{0.8810} & 0.6333 & 16.9920 \\
+VGGT & \code{conf\_gate\_p3d\_linear} & p3d / conf / linear & 0.0647 & 1.5120 & \textbf{0/9} & 0.2230 & 0.8143 & 0.6333 & 21.0690 \\
+VGGT & \code{conf\_gate\_p3d} & p3d / conf / cauchy & \textbf{0.0269} & 0.9989 & \textbf{0/9} & \textbf{0.4450} & 0.8809 & 0.6333 & 16.8490 \\
+\midrule
+VGGT-$\Omega$ & \code{none} & 基线（无精化） & 0.0276 & 1.0000 & 0/9 & 0.4173 & 0.8788 & --- & 0.0000 \\
+VGGT-$\Omega$ & \code{uncond} & depth / uncond / linear & 0.1515 & 6.3963 & 5/9 & 0.0115 & 0.4696 & 1.0000 & 21.5970 \\
+VGGT-$\Omega$ & \code{uncond\_cauchy} & depth / uncond / cauchy & 0.0279 & 1.0015 & \textbf{0/9} & 0.4102 & 0.8773 & 1.0000 & 34.8010 \\
+VGGT-$\Omega$ & \code{gated} & depth / gated / linear & 0.1302 & 4.4690 & 3/9 & 0.1103 & 0.6733 & 0.6750 & 15.7250 \\
+VGGT-$\Omega$ & \code{gated\_cauchy} & depth / gated / cauchy & 0.0281 & 0.9993 & \textbf{0/9} & 0.4082 & 0.8772 & 0.6750 & 15.7310 \\
+VGGT-$\Omega$ & \code{conf\_gate} & depth / conf / linear & 0.1470 & 3.1291 & 4/9 & 0.1042 & 0.6589 & 0.6750 & 13.2750 \\
+VGGT-$\Omega$ & \code{conf\_gate\_cauchy} & depth / conf / cauchy & 0.0277 & 0.9997 & \textbf{0/9} & 0.4119 & 0.8778 & 0.6750 & 22.8130 \\
+VGGT-$\Omega$ & \code{uncond\_p3d} & p3d / uncond / linear & 0.0643 & 2.4376 & 1/9 & 0.1495 & 0.7443 & 1.0000 & 29.9340 \\
+VGGT-$\Omega$ & \code{uncond\_p3d\_cauchy} & p3d / uncond / cauchy & 0.0280 & 0.9993 & \textbf{0/9} & 0.4155 & 0.8784 & 1.0000 & 38.2580 \\
+VGGT-$\Omega$ & \code{gated\_p3d\_linear} & p3d / gated / linear & 0.0623 & 2.2542 & 1/9 & 0.2134 & 0.8155 & 0.6750 & \textbf{11.8600} \\
+VGGT-$\Omega$ & \textbf{\code{gated\_p3d}（主方案）} & p3d / gated / cauchy & 0.0280 & \textbf{0.9983} & \textbf{0/9} & 0.4122 & 0.8773 & 0.6750 & 13.9450 \\
+VGGT-$\Omega$ & \code{conf\_gate\_p3d\_linear} & p3d / conf / linear & 0.0644 & 1.5771 & \textbf{0/9} & 0.2159 & 0.8137 & 0.6750 & 16.6830 \\
+VGGT-$\Omega$ & \code{conf\_gate\_p3d} & p3d / conf / cauchy & 0.0277 & 0.9998 & \textbf{0/9} & 0.4169 & 0.8788 & 0.6750 & 13.9630 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\linewidth]{fig1_l3_ablation.png}
+\caption{L3 门控鲁棒 BA 的 12 格全对称消融对比（左：VGGT-1B；右：VGGT-$\Omega$）。柱状为 9 个 \code{report\_scenes} 的中位 ATE 比值，散点为单场景结果，红色虚线为 collapse 阈值（5.0$\times$）。}
+\label{fig:l3_ablation}
+\end{figure}
+
+由表~\ref{tab:l3_summary} 与图~\ref{fig:l3_ablation} 可以清晰解耦三个因素的独立贡献：
+\begin{enumerate}
+  \item \textbf{像素级 Cauchy 鲁棒核是防崩塌的决定性因素：}所有 6 组 Cauchy 变体在两个骨干上均实现 \textbf{0/9 崩塌}（即便完全不加门控），证明真实前馈深度的局部粗外点是线性 BA 发散的头号元凶。
+  \item \textbf{三维点图一致性残差（\code{p3d}）显著增强几何约束刚性：}在严苛的 \code{linear} 损失下，将标量深度残差升级为三维点图残差即可把无门控崩塌数从 VGGT 的 6/9、VGGT-$\Omega$ 的 5/9 骤降至 \textbf{1/9}，并将中位 ATE 比值从 6.38$\times$--6.40$\times$ 压低至 2.31$\times$--2.44$\times$。
+  \item \textbf{几何门控实现线性降崩与鲁棒模式 2.0$\times$--2.7$\times$ 加速：}在线性深度 BA 下，仅在 dev 集标定的几何门控把崩塌数减半（6/9 $\to$ 3/9，5/9 $\to$ 3/9），优于等保留率的 \code{conf\_gate}（4/9）；在 Cauchy 鲁棒模式下，门控剔除了约 33\%--37\% 的低质量帧对，使 \code{gated\_p3d} 相对 \code{uncond\_p3d\_cauchy} 分别加速 \textbf{2.04$\times$}（VGGT：34.60\,s $\to$ 16.99\,s）与 \textbf{2.74$\times$}（VGGT-$\Omega$：38.26\,s $\to$ 13.95\,s），同时双双取得各自骨干上的\textbf{最优中位 ATE 比值}（\textbf{0.9986$\times$} 与 \textbf{0.9983$\times$}）。
+\end{enumerate}
+
+\noindent\textbf{分析：为何真实数据上 ATE 中位改善仅约 0.15\%？}结合前述合成实验（噪声减半）与 L1 深度误差（3\%--9\% AbsRel），原因非常清晰：在 100 帧室内静态基准上，VGGT 与 VGGT-$\Omega$ 经全局注意力后预测的相机位姿已经高度自洽，剩余误差与前馈深度的系统偏差（如墙面弯曲、重复纹理尺度微畸变）强耦合；当后端 BA 冻结预测的 3D 点图仅优化相机位姿（pose-only）时，很难继续突破由输入深度决定的精度天花板。但该模块依然证明了极具价值的工程意义：\textbf{彻底杜绝发散风险、提升点云跨视角一致性（见南头古城实验）并将鲁棒 BA 耗时压缩至原来的一半以下}。
+
+\subsection{真实户外 OOD 应用验证：南头古城城门重建（\code{nantou/gate100}）}
+
+为验证跨范式基线与 \code{gated\_p3d} 精化在真实户外复杂建筑上的迁移能力，我们使用手机竖屏环绕拍摄的深圳南头古城城门 100 帧图像（无传感器真值）运行了 5 组完整重建管线，并以全量注册（100/100）且几何一致性最高的 COLMAP 模型（45,459 稀疏点）作为伪真值参考。图~\ref{fig:nantou_input_traj} 展示了场景采样帧与相机轨迹对比，表~\ref{tab:nantou} 列出了全部定量结果（源自 \code{docs/figs/nantou/summary.json}）。
+
+\begin{table}[H]
+\centering
+\caption{南头古城城门 100 帧真实户外 OOD 场景定量对比（以全量注册的 COLMAP 作为伪真值参考，Sim(3) 对齐，单位为 COLMAP 归一化尺度）。\code{NN med/p90} 为点云最近邻一致性距离。}
+\label{tab:nantou}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+\textbf{方法} & \textbf{分辨率} & \textbf{注册帧} & \textbf{耗时 [s] \dn} & \textbf{显存 [GB] \dn} & \textbf{ATE vs. COLMAP \dn} & \textbf{AUC@30 \up} & \textbf{点云 NN med / p90 \dn} & \textbf{BA 代价降幅} \\
+\midrule
+COLMAP（伪真值） & $960\times 540$ & 100/100 & 94.12 & \textbf{0.00} & --- & --- & --- & --- \\
+VGGT-1B & $518\times 294$ & 100/100 & 6.23 & 12.22 & 0.1525 & 0.8924 & 0.2549 / 0.4168 & --- \\
+VGGT-$\Omega$ & $560\times 320$ & 100/100 & \textbf{5.48} & \textbf{11.94} & \textbf{0.0425} & \textbf{0.9392} & \textbf{0.0212} / 0.0983 & --- \\
+\midrule
+VGGT-1B + \code{gated\_p3d} & $518\times 294$ & 100/100 & +5.64 (CPU) & +0.00 & 0.1524 & 0.8916 & \textbf{0.1102 / 0.2738} (\textbf{-56.8\%}) & -93.74\% \\
+VGGT-$\Omega$ + \code{gated\_p3d} & $560\times 320$ & 100/100 & +3.83 (CPU) & +0.00 & 0.0428 & 0.9385 & 0.0213 / \textbf{0.0978} & \textbf{-96.91\%} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+  \includegraphics[width=\linewidth]{gate100_sample_frames.png}
+  \caption{南头古城城门实拍采样帧（竖屏，含行人/天空/复杂檐角）}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+  \includegraphics[width=\linewidth]{gate100_traj_compare.png}
+  \caption{多视角相机轨迹 Sim(3) 对齐对比}
+\end{subfigure}
+\caption{南头古城城门 \code{gate100} OOD 场景输入与相机轨迹对比。VGGT-$\Omega$ 与 COLMAP 轨迹高度贴合，仅耗时 5.48\,s（较 COLMAP 快 17.2$\times$）。}
+\label{fig:nantou_input_traj}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.51\linewidth}
+  \includegraphics[width=\linewidth]{gate100_clouds_compare.png}
+  \caption{全局点云重建对比（COLMAP / VGGT / VGGT-$\Omega$ / 精化后）}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.47\linewidth}
+  \includegraphics[width=\linewidth]{gate100_vggt_vs_omega_closeup.png}
+  \caption{城门主体细节放大对比（VGGT-1B vs. VGGT-$\Omega$）}
+\end{subfigure}
+\caption{南头古城城门点云重建视觉对比。VGGT-$\Omega$ 在古建筑檐角与立面平整度上显著优于 VGGT-1B，与 COLMAP 的中位点云距离仅 0.0212（低 12$\times$）。}
+\label{fig:nantou_clouds}
+\end{figure}
+
+南头古城实验给出两条非常直观的真实落地结论：
+\begin{itemize}
+  \item \textbf{VGGT-$\Omega$ 在真实户外竖屏 OOD 上优势压倒性：}相对 COLMAP 伪真值的轨迹误差从 VGGT-1B 的 0.1525 降至 \textbf{0.0425（3.6$\times$）}，点云最近邻中位误差从 0.2549 骤降至 \textbf{0.0212（12.0$\times$）}，而推理耗时仅 \textbf{5.48\,s}（比 COLMAP 快 \textbf{17.2$\times$}）。
+  \item \textbf{\code{gated\_p3d} 在真实 OOD 上安全迁移并显著修复点云漂移：}在不接触任何南头数据调参的前提下，dev-only 门控自动筛出 14.2\%（VGGT）与 25.0\%（VGGT-$\Omega$）的高质量帧对，仅用 3.83--5.64\,s CPU 耗时便使优化代价下降 93.7\%--96.9\% 且零崩塌，其中将 VGGT-1B 的点云中位一致性误差由 0.2549 压低至 \textbf{0.1102（下降 56.8\%）}。
+\end{itemize}
+
+\subsection{失败案例分析（Failure Analysis · Rubric A4）}
+
+图~\ref{fig:failure_cases} 汇总了本项目中具有代表性的 3 个定量失败案例，分别绑定到其方法级根因：
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.99\linewidth]{fig7_failure_cases.png}
+\caption{三个典型失败案例的定量剖析。\textbf{Case 1（左）}：COLMAP 少视角初始化失败（\code{fr3\_long\_office} 在 $n=3,5$ 注册率为 0\%）与部分丢帧（\code{7scenes/office} 98/100）。\textbf{Case 2（中）}：难场景 \code{7scenes/office} 上的长程轨迹漂移与低 AUC@5（俯视 X--Z 轨迹）。\textbf{Case 3（右）}：无条件线性 BA 崩塌（VGGT 6.38$\times$，6/9 崩塌）与 Cauchy + p3d + 门控修复结果。}
+\label{fig:failure_cases}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{Failure Case 1 —— COLMAP 少视角与部分帧注册失败：}在 \code{tum\_rgbd/fr3\_long\_office\_household} 中，$n=3$ 与 $n=5$ 连续帧输入下 COLMAP 均报错无重建（注册率 \textbf{0\%}）；在 \code{7scenes/office}（100 帧）中仅注册 \textbf{98/100} 帧。根因在于增量式 SfM 依赖两视图充分视差与足够的 SIFT + RANSAC 内点支撑三角化初始化，一旦遇到近距离弱纹理过渡帧即会断开建图链。
+  \item \textbf{Failure Case 2 —— 前馈模型在难室内闭环场景的长程漂移：}在含多角度往返与办公桌遮挡的 \code{7scenes/office} 上，VGGT-1B 出现显著漂移（$\text{ATE}=0.1365$\,m，$\text{AUC@5}=0.1356$），VGGT-$\Omega$ 与 COLMAP 也仅达到 $\text{ATE}=0.1118/0.1128$\,m、$\text{AUC@5}=0.1723/0.1946$。根因在于长程多视角下局部重投影误差随视图数累积，而全局注意力并未显式强制回环一致性约束。
+  \item \textbf{Failure Case 3 —— 无条件线性 BA 在真实深度噪声下的发散崩塌：}在 9 个 \code{report\_scenes} 上，VGGT-1B 的 \code{uncond} 变体发生 \textbf{6/9 崩塌}（中位 ATE 恶化 \textbf{6.38$\times$}，AUC@30 由 0.8805 跌至 0.4529），VGGT-$\Omega$ 亦发生 \textbf{5/9 崩塌}（\textbf{6.40$\times$}）。根因在于真实前馈深度存在局部外点像素与低重叠退化帧对，在无鲁棒核的平方残差下产生极端梯度将位姿拉离全局极小值。
+\end{enumerate}
+
+% ===================================================================
+\section{总结、局限与未来展望（Conclusion, Limitations \& Future Work）}
+\label{sec:conclusion}
+
+本文围绕多视角相机位姿与三维结构估计任务，完成了传统 SfM（COLMAP）与前馈基础模型（VGGT-1B、VGGT-$\Omega$）在公开基准（7-Scenes、未见 TUM-RGBD）与真实户外 OOD（南头古城城门）上的双维度定量评测，深入剖析了尺度自由度、置信度校准不足与无条件 BA 崩塌等核心问题，并通过严格的 $2\times 3\times 2$ 全对称控制变量消融验证了几何门控鲁棒三维点图 BA（\code{gated\_p3d}）的有效性与各组件独立贡献。
+
+\textbf{局限性：}（1）因 DTU 官方下载返回 404，物体级 MVS 点云 Chamfer 指标暂缺，本文以 7-Scenes / TUM-RGBD 真值深度指标替代；（2）主实验统一在 100 帧预算下进行，尚未实测千帧以上长视频的显存瓶颈；（3）L2 诊断实验目前以 VGGT-1B 为主，缺少 VGGT-$\Omega$ 的对称诊断曲线；（4）当前 \code{gated\_p3d} 为冻结 3D 点图的 pose-only BA，受限于前馈深度的系统偏差，在已高度自洽的室内基准上难以显著突破基线 ATE。
+
+\textbf{未来工作：}（1）将后端精化从 pairwise pose-only 拓展至跨帧共享三维路标点的联合优化（仓库已留存 \code{gated\_lm} 原型实现），同步修正深度与位姿；（2）引入分页 KV 缓存流式架构（如 LingBot-Map~\cite{lingbotmap2026}）与回环检测，评测千帧级户外长序列；（3）为 L2 诊断补充 VGGT-$\Omega$ 对照并探索结合 3DGS 的新视角渲染下游评估。
+
+% ===================================================================
+\section{团队贡献声明与开源归属（Contribution Statement \& Attribution）}
+\label{sec:contrib}
+
+\subsection{小组成员贡献声明}
+表~\ref{tab:contrib} 列出了小组成员（黄贺鸣、胡乐怡、刘沛轩）的分工情况，最终贡献度与 Git 提交历史（\code{git shortlog}）保持一致。
+
+\begin{table}[H]
+\centering
+\caption{AI206 Track 2 小组成员贡献分工}
+\label{tab:contrib}
+\begin{tabular}{@{}p{2.2cm}p{12.8cm}@{}}
+\toprule
+\textbf{成员姓名} & \textbf{主要负责模块与贡献} \\
+\midrule
+黄贺鸣 & 相关文献调研、评测协议（\code{eval\_protocol.yaml}）与数据权重准备、数据集补全与 COLMAP / VGGT-$\Omega$ 场景推理、L1/L3 补齐与核心修复、L3 门控 BA 缺陷修复与 12 格全对称控制变量消融、只读深度几何评测（\code{eval\_depth.py}）、南头古城城门 OOD 实拍重建管线（\code{run\_nantou.py}）、Pareto/校准/失败案例图生成、报告编写与汇报材料梳理、\code{CHANGELOG.md} 维护。 \\
+\addlinespace[3pt]
+胡乐怡 & 数据补齐与采样修正、L2 / 早期L3、\code{make\_tables.py} / \code{make\_figures.py} 初始实现、VGGT-$\Omega$ 适配器集成、独立开发 （\code{refine\_p3d} / \code{gated\_p3d}）与共享路标点 BA 原型（\code{refine\_lm} / \code{gated\_lm}）及\code{CHANGELOG.md} 维护。 \\
+\addlinespace[3pt]
+刘沛轩 & 南头古城城门实拍数据、本地端跑完、演示文稿制作与结果核查。 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{开源代码与模型归属说明（Rubric B2 \& R3）}
+本文严格区分复用的开源组件与团队自研代码，完整列表及一键复现 CLI 命令见仓库根目录 \code{README.md}：
+\begin{itemize}
+  \item \textbf{复用的开源仓库与权重：}\code{facebookresearch/vggt} 与 \code{facebook/VGGT-1B}~\cite{wang2025vggt}；\code{facebookresearch/vggt-omega} 与官方重训权重 \code{vggt\_omega\_1b\_416\_reproduce.pt}~\cite{wang2026vggtomega}（FAIR Noncommercial License，同时引用其 \code{reproduction.md} 与 \code{README.md} 中的公开基准表）；\code{pycolmap}~\cite{schonberger2016colmap}；\code{scipy.optimize.least\_squares}；以及用于单元测试交叉核验的 \code{evo}。
+  \item \textbf{团队自写 / 修改的核心模块：}\code{track2/prepare.py}、\code{eval\_pose.py}、\code{eval\_depth.py}、\code{eval\_geo.py}、\code{run\_l1.py}、\code{run\_l2.py}（含 \code{fit\_geometric\_gate}）、\code{run\_l3.py}（固定槽位 Jacobian、\code{init\_from\_pairs}、\code{refine\_p3d}、\code{refine\_lm} 与 12 格消融驱动）、\code{make\_tables.py}、\code{make\_figures.py}、\code{export\_view.py}、\code{selftest.py} 与 \code{scripts/run\_nantou.py}。
+\end{itemize}
+
+\bibliographystyle{unsrt}
+\bibliography{refs}
+
+\end{document}

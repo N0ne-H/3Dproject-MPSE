@@ -210,9 +210,11 @@ def fig_viewcount(rows: list[dict], outdir: Path, dpi: int) -> Path | None:
 
 # ------------------------------------------------------- fig3: 尺度诊断 Δ_scale
 def fig_scale(rows: list[dict], outdir: Path, dpi: int) -> Path | None:
+    import statistics
+
     dev_scenes = load_dev_scenes()
-    l1 = [r for r in rows if classify(r) == "l1"
-          and (r.get("dataset"), r.get("scene")) not in dev_scenes]
+    l1 = [r for r in dedupe([r for r in rows if classify(r) == "l1"], "l1")
+          if (r.get("dataset"), r.get("scene")) not in dev_scenes]
     if not l1:
         print("[fig3] no L1 rows, skipped")
         return None
@@ -223,7 +225,10 @@ def fig_scale(rows: list[dict], outdir: Path, dpi: int) -> Path | None:
         pair[k][r.get("align")] = r
 
     items = []
-    for k, modes in sorted(pair.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+    for k, modes in sorted(
+        pair.items(),
+        key=lambda kv: (L1_ORDER.get(str(kv[0][0]), 99), str(kv[0][1]), str(kv[0][2])),
+    ):
         a, b = modes.get("se3"), modes.get("sim3")
         if not a or not b or not a.get("ate") or not b.get("ate"):
             continue
@@ -232,39 +237,82 @@ def fig_scale(rows: list[dict], outdir: Path, dpi: int) -> Path | None:
         print("[fig3] no se3/sim3 pairs, skipped")
         return None
 
-    labels = [f"{k[0]}\n{short(k[2])}" for k, _, _ in items]
+    def _short_sc(sc: str) -> str:
+        s = short(sc)
+        return s.replace("fr3_long_office_household", "fr3_office")
+
+    labels = [_short_sc(k[2]) for k, _, _ in items]
     ate_se3 = [x[1] for x in items]
     ate_sim3 = [x[2] for x in items]
 
-    fig, (ax, axr) = plt.subplots(1, 2, figsize=(11.0, 4.2),
-                                  gridspec_kw={"width_ratios": [2.4, 1.0]})
+    fig, (ax, axr) = plt.subplots(1, 2, figsize=(14.2, 4.9),
+                                  gridspec_kw={"width_ratios": [2.5, 1.15]})
     xs = np.arange(len(items))
     w = 0.38
-    ax.bar(xs - w / 2, ate_se3, w, label="ATE(se3) [diagnostic]", color="#c44e52", alpha=0.85)
-    ax.bar(xs + w / 2, ate_sim3, w, label="ATE(sim3) [primary]", color="#4c72b0", alpha=0.85)
+    ax.bar(xs - w / 2, ate_se3, w, label="ATE(se3) [diagnostic]", color="#c44e52", alpha=0.88)
+    ax.bar(xs + w / 2, ate_sim3, w, label="ATE(sim3) [primary]", color="#4c72b0", alpha=0.88)
     for i, (k, s3, sm) in enumerate(items):
-        ax.text(xs[i], max(s3, sm) * 1.35, f"×{s3 / sm:.0f}", ha="center", fontsize=8)
+        ax.text(xs[i], max(s3, sm) * 1.28, f"×{s3 / sm:.0f}", ha="center", va="bottom",
+                fontsize=6.8, color="#222")
+
+    # Group separators and headers by method (COLMAP / VGGT / VGGT-Ω)
+    method_disp = {"colmap": "COLMAP", "vggt": "VGGT-1B", "vggt_omega": "VGGT-Ω"}
+    spans: dict[str, list[int]] = defaultdict(list)
+    for i, (k, _, _) in enumerate(items):
+        spans[str(k[0])].append(i)
+    y_top = max(ate_se3) * 5.2
+    y_bot = min(ate_sim3) * 0.55
     ax.set_yscale("log")
+    ax.set_ylim(y_bot, y_top)
+    ordered_methods = list(spans.keys())
+    for idx_m, m in enumerate(ordered_methods):
+        idxs = spans[m]
+        mid = 0.5 * (idxs[0] + idxs[-1])
+        ax.text(mid, y_top * 0.62, method_disp.get(m, m), ha="center", va="center",
+                fontsize=9, fontweight="bold", color="#1b365d",
+                bbox=dict(boxstyle="round,pad=0.22", fc="#f1f5f9", ec="#cbd5e1", lw=0.8))
+        if idx_m > 0:
+            ax.axvline(idxs[0] - 0.5, color="#64748b", ls="--", lw=1.0, alpha=0.7)
+
     ax.set_xticks(xs)
-    ax.set_xticklabels(labels, fontsize=7)
-    ax.set_ylabel("ATE [log]")
-    ax.set_title("尺度口径诊断：同一重建，换对齐方式差多少", fontsize=10)
-    ax.legend(fontsize=8)
+    ax.set_xticklabels(labels, fontsize=7.5, rotation=38, ha="right", rotation_mode="anchor")
+    ax.set_ylabel("ATE [m, log]")
+    ax.set_title("尺度口径诊断：同一重建，换对齐方式差多少 (9 report 场景)", fontsize=10)
+    ax.legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.56, 0.87), ncol=2, framealpha=0.95)
     ax.grid(axis="y", alpha=0.3)
 
-    axr.bar(xs, [s3 / sm for _, s3, sm in items], color="#8172b3", alpha=0.85)
+    # Right panel: median Δ_scale grouped by method × dataset
+    ds_list = ["7scenes", "tum_rgbd"]
+    ds_labels = {"7scenes": "7-Scenes (6 场景中位数)", "tum_rgbd": "TUM-RGBD (3 场景中位数)"}
+    ds_colors = {"7scenes": "#4c72b0", "tum_rgbd": "#dd8452"}
+    m_list = [m for m in ("colmap", "vggt", "vggt_omega") if m in spans]
+    xr = np.arange(len(m_list))
+    wr = 0.34
+    max_med = 1.0
+    for j, ds in enumerate(ds_list):
+        meds = []
+        for m in m_list:
+            vals = [s3 / sm for k, s3, sm in items if k[0] == m and k[1] == ds]
+            meds.append(statistics.median(vals) if vals else 0.0)
+        max_med = max(max_med, max(meds, default=1.0))
+        bars = axr.bar(xr + (j - 0.5) * wr, meds, wr, label=ds_labels[ds],
+                       color=ds_colors[ds], alpha=0.88)
+        for bx, val in zip(bars, meds):
+            if val > 0:
+                axr.text(bx.get_x() + bx.get_width() / 2, val * 1.18, f"{val:.1f}×",
+                         ha="center", va="bottom", fontsize=8, fontweight="bold", color="#222")
     axr.set_yscale("log")
-    axr.set_xticks(xs)
-    axr.set_xticklabels([("" if i % 2 else k[0][:2]) for i, (k, _, _) in enumerate(items)],
-                        fontsize=6)
-    axr.set_ylabel("Δ_scale = ATE_se3 / ATE_sim3  [log]")
-    axr.set_title("尺度不可信度", fontsize=10)
+    axr.set_ylim(1.0, max_med * 3.8)
+    axr.set_xticks(xr)
+    axr.set_xticklabels([method_disp.get(m, m) for m in m_list], fontsize=9)
+    axr.set_ylabel("中位 Δ_scale = ATE_se3 / ATE_sim3  [log]")
+    axr.set_title("尺度不可信度汇总（AUC 两口径同值）", fontsize=10)
+    axr.legend(fontsize=7.5, loc="upper right", framealpha=0.92)
     axr.grid(axis="y", alpha=0.3)
-    axr.text(0.97, 0.97, "AUC 尺度不变\n(两口径同值)", transform=axr.transAxes,
-             fontsize=7, ha="right", va="top", color="#555")
+
     fig.tight_layout()
     out = outdir / "fig3_scale_diagnosis.png"
-    fig.savefig(out, dpi=dpi)
+    fig.savefig(out, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     print(f"[fig3] wrote {out}")
     return out
