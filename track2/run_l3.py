@@ -110,6 +110,21 @@ def select_pairs(n, stride_cap=10, max_pairs=120, multi=False):
     return pairs
 
 
+def coverage_weight(sides, shape):
+    """Two-view 8x6 support and normalized convex hull, fourth power floor."""
+    from scipy.spatial import ConvexHull, QhullError
+    q = 1.0
+    for xy in sides:
+        uv = np.asarray(xy, dtype=float) / np.array(shape[::-1])
+        cells = np.unique(np.floor(uv * [8, 6]), axis=0)
+        try:
+            area = ConvexHull(uv).volume if len(uv) >= 3 else 0.0
+        except QhullError:
+            area = 0.0
+        q = min(q, len(cells)/8, area/0.05)
+    return max(0.1, q**4)
+
+
 def load_gate(path: Path) -> dict:
     if not path.exists():
         return {"enabled": False}
@@ -146,7 +161,7 @@ def gate_values(g: dict, feats: np.ndarray) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- geometry
-def pair_features(i, j, poses, K, pts, depth, conf, stride=8):
+def pair_features(i, j, poses, K, pts, depth, conf, stride=8, with_coverage=False):
     T_i, T_j = poses[i], poses[j]
     P = pts[i][::stride, ::stride].reshape(-1, 3)
     D_i = depth[i][::stride, ::stride].reshape(-1)
@@ -169,7 +184,13 @@ def pair_features(i, j, poses, K, pts, depth, conf, stride=8):
     parallax = float(np.linalg.norm(T_j[:3, 3] - T_i[:3, 3]) / max(np.median(D_i), 1e-6))
     rot = float(np.degrees(np.arccos(np.clip(
         (np.trace(T_i[:3, :3].T @ T_j[:3, :3]) - 1) / 2, -1, 1))))
-    return np.array([overlap, parallax, rot]), float(np.mean(C_i))
+    result = np.array([overlap, parallax, rot]), float(np.mean(C_i))
+    if with_coverage:
+        good = np.isfinite(rel) & (rel < 0.05) & (d_j > 1e-6)
+        xy = np.mgrid[0:H:stride, 0:W:stride][::-1].reshape(2, -1).T
+        support = (xy[ok][inb][good], uv[inb][good])
+        return (*result, coverage_weight(support, (H, W)))
+    return result
 
 
 def pairwise_umeyama(i, j, poses, K, pts, depth, stride=8):
