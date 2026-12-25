@@ -37,6 +37,16 @@ def invert(T: np.ndarray) -> np.ndarray:
     return out
 
 
+def pose_only_cloud(depth, K, poses):
+    """Shared B/C cloud constructor. Fail instead of comparing unequal views."""
+    n = len(depth)
+    if depth.ndim != 3 or K.shape != (n,3,3) or poses.shape != (n,4,4):
+        raise ValueError("depth, intrinsics and poses must share identical view order/count")
+    if not np.isfinite(poses).all() or not np.isfinite(K).all() or np.any(K[:,(0,1),(0,1)] <= 0):
+        raise ValueError("invalid camera")
+    return VGGTOmegaRunner._backproject_depth(depth, K, poses)
+
+
 def w2c_34_to_c2w(ext: np.ndarray) -> np.ndarray:
     """(N,3,4) world-to-camera -> (N,4,4) camera-to-world."""
     ext = np.asarray(ext, dtype=np.float64)
