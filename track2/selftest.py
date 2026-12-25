@@ -345,6 +345,18 @@ def main() -> int:
     else:
         ok &= check("reject partial B/C views",False)
 
+    from collections import Counter
+    leg_gaps = Counter(j - i for i, j in run_l3.select_pairs(100, 10, 120))
+    mul_gaps = Counter(j - i for i, j in run_l3.select_pairs(100, 10, 120, True))
+    ok &= check("legacy 100-view gap counts", dict(leg_gaps) == {1: 99, 2: 21})
+    ok &= check("multi 100-view gap counts", dict(mul_gaps) == {1: 99, 2: 6, 4: 5, 8: 5, 10: 5})
+    try:
+        run_l3.select_pairs(100, 10, 50, True)
+    except ValueError:
+        ok &= check("multi rejects max_pairs < n-1", True)
+    else:
+        ok &= check("multi rejects max_pairs < n-1", False)
+
     print("\nSELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
