@@ -73,6 +73,16 @@ def pixel_grid(H: int, W: int, k: int, rng: np.random.Generator) -> np.ndarray:
     return uv
 
 
+def objective(r, loss, scale=0.1):
+    """Match scipy least_squares.cost, including the 1/2 and f_scale."""
+    squared = np.square(np.asarray(r, dtype=np.float64))
+    if loss == "linear":
+        return float(0.5 * squared.sum())
+    if loss == "cauchy":
+        return float(0.5 * scale**2 * np.log1p(squared / scale**2).sum())
+    raise ValueError(loss)
+
+
 def select_pairs(n: int, stride_cap: int = 10, max_pairs: int = 120) -> list[tuple[int, int]]:
     pairs = [(i, i + 1) for i in range(n - 1)]
     k = 2
@@ -357,15 +367,16 @@ def refine(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
             row += 1
 
     x0 = np.zeros(npv)
-    cost0 = float(np.sum(residuals(x0) ** 2))   # 初值代价：诊断目标函数本身对不对
     loss = "cauchy" if variant in ("uncond_cauchy", "gated_cauchy", "conf_gate_cauchy") else "linear"
+    cost0 = objective(residuals(x0), loss)
     sol = least_squares(residuals, x0, loss=loss, f_scale=0.1,
                         jac_sparsity=sp.tocsr(), method="trf",
                         max_nfev=cfg["max_nfev"], verbose=0)
     P, s = unpack(sol.x)
     return P, {"n_pairs": len(pairs), "g_mean": float(np.mean(gvals)),
                "g_kept": float(np.mean(gvals > 0.5)),
-               "cost": float(sol.cost), "cost0": cost0,
+               "cost": float(sol.cost), "cost0": cost0, "objective_version": 2,
+               "solver_status": int(sol.status), "converged": bool(sol.success),
                "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
                "residuals": int(sol.fun.size),
                "prior_weight": prior_w,
@@ -491,14 +502,15 @@ def refine_p3d(poses0, K, pts, depth, conf, gate, variant, cfg, seed=0):
                 row += 1
 
     x0 = np.zeros(npv)
-    cost0 = float(np.sum(residuals(x0) ** 2))
+    cost0 = objective(residuals(x0), loss)
     sol = least_squares(residuals, x0, loss=loss, f_scale=0.1,
                         jac_sparsity=sp.tocsr(), method="trf",
                         max_nfev=cfg["max_nfev"], verbose=0)
     P = unpack(sol.x)
     return P, {"n_pairs": len(pairs), "g_mean": float(np.mean(gvals)),
                "g_kept": float(np.mean(gvals > 0.5)),
-               "cost": float(sol.cost), "cost0": cost0,
+               "cost": float(sol.cost), "cost0": cost0, "objective_version": 2,
+               "solver_status": int(sol.status), "converged": bool(sol.success),
                "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
                "residuals": int(sol.fun.size),
                "prior_weight": prior_w, "scale_range": None,
@@ -652,14 +664,15 @@ def refine_lm(poses0, K, pts, depth, conf, gate, cfg, seed=0):
 
     x0 = np.zeros(npv)
     x0[n_pose:] = lm_xyz.ravel()
-    cost0 = float(np.sum(residuals(x0) ** 2))
+    cost0 = objective(residuals(x0), "cauchy")
     sol = least_squares(residuals, x0, loss="cauchy", f_scale=0.1,
                         jac_sparsity=sp.tocsr(), method="trf",
                         max_nfev=cfg["max_nfev"], verbose=0)
     P = poses_full(sol.x)
     return P, {"n_pairs": 0, "n_landmarks": n_lm, "n_observations": n_obs,
                "g_mean": 0.0, "g_kept": 0.0,
-               "cost": float(sol.cost), "cost0": cost0,
+               "cost": float(sol.cost), "cost0": cost0, "objective_version": 2,
+               "solver_status": int(sol.status), "converged": bool(sol.success),
                "optimality": float(sol.optimality), "n_eval": int(sol.nfev),
                "residuals": int(sol.fun.size), "prior_weight": prior_w,
                "scale_range": None, "residual_mode": "landmark"}
