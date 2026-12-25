@@ -1,4 +1,10 @@
-"""Fixed paired gate100 run. Invoke from repository root; no git or remote writes."""
+"""Fixed paired gate100 BA runner (60-nfev budget).
+
+Inputs: authorized ``GATE100_INPUT`` (default ``runs/gate100/input``),
+``configs/gate_thresholds.yaml``, and baseline poses under ``predictions/``.
+Outputs: ``runs/gate100/manifest.json``, ``arrays/``, and ``runs/*.{json,npy}``.
+Invoke from the repository root; performs no git or remote writes.
+"""
 from pathlib import Path
 import os,sys,json,time,hashlib
 from concurrent.futures import ProcessPoolExecutor

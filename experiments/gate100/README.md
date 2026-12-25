@@ -8,6 +8,20 @@
 
 每个骨干包含原始预测和 6 个 BA 变体。原配对为 99 对间隔 1、21 对间隔 2。多跨度为间隔 1、2、4、8、10 分别取 99、6、5、5、5 对。每种分别跑硬门控、软门控、无门控，固定 400 像素槽每对、位姿先验系数 0.1、Cauchy 尺度 0.1、种子 0/1/2。无门控也保留鲁棒核和位姿先验。配对校验了相同候选边与初始有效像素槽数。软门控与无门控均形成一个连通分量，全部 120 条边保留。主试验 36 次中 16 次未满足收敛条件。对软门控及无门控中未收敛的 12 次从同一初始状态重跑，上限升至 120，原已收敛的 12 次复用。仍有 2 次未收敛。耗时受本机并发和求解停止条件影响。
 
+### 方案与命名对照
+
+|中文名|CSV `method`|`run_l3` 变体名|配对采样|说明|
+|---|---|---|---|---|
+|原始|`none`|（无 BA）|—|冻结骨干原始输出|
+|硬门控|`gated_p3d`|`vggt_ba_gated_p3d`|原配对（`legacy`）|几何硬阈值门控|
+|多跨度硬门控|`multi_gated_p3d`|`vggt_ba_multi_gated_p3d`|多跨度（`multi`）|几何硬阈值门控，本地变体|
+|软门控|`soft_p3d`|`vggt_ba_soft_p3d`|原配对（`legacy`）|`gate_type=soft_coverage`，本地变体|
+|多跨度软门控|`multi_soft_p3d`|`vggt_ba_multi_soft_p3d`|多跨度（`multi`）|`gate_type=soft_coverage`，本地变体|
+|无门控|`uncond_p3d_cauchy`|`vggt_ba_uncond_p3d_cauchy`|原配对（`legacy`）|保留 Cauchy 核与位姿先验|
+|多跨度无门控|`multi_uncond_p3d_cauchy`|`vggt_ba_multi_uncond_p3d_cauchy`|多跨度（`multi`）|保留 Cauchy 核与位姿先验，本地变体|
+
+注：原配对对应 `paired*.csv` 中的 `legacy`，多跨度对应 `multi`。`soft_p3d`、`multi_soft_p3d` 的 `gate_type` 记为 `soft_coverage`。上述本地变体（`multi_uncond_p3d_cauchy`、`soft_p3d`、`multi_gated_p3d`、`multi_soft_p3d`）在 `track2/run_l3.py` 中强制使用 `--out` 写入独立路径，与冻结 L3 表分开。
+
 ## 三个种子的中位数，60 次函数评估预算
 
 |骨干与方案|ATE ↓|AUC30 ↑|重投影中位数 px ↓|重投影 P90 px ↓|
@@ -51,7 +65,7 @@ metrics.csv 含两条基线和 36 条主试验。medians.csv 为中位汇总。p
 
 ## 复现
 
-从仓库根目录运行，使用 Python 3.12、NumPy、SciPy、Pandas、Pillow、PyYAML 及仓库依赖。设置 GATE100_INPUT 指向已获授权的 input 目录，默认 runs/gate100/input。目录需包含 gate100/images 下的 000000.jpg 至 000099.jpg、gate100/meta.json、colmap、vggt、vggt_omega 三组 gate100.npy 与 gate100.ids.npy，以及两个网络的 gate100.meta.json、gate100.raw.npz，另需 gate100_colmap_points.ply 和 colmap_tracks.bin。图像、轨迹和稠密预测未随代码提交。使用仓库 predictions 中对应的原始及历史硬门控位姿。
+从仓库根目录运行，依赖 NumPy、SciPy、Pandas、Pillow、PyYAML 及仓库依赖（脚本按 Python 3.12 编写；本轮 `track2.selftest` 与 `verify_evidence.py` 在 Python 3.13 上复核通过）。设置 GATE100_INPUT 指向已获授权的 input 目录，默认 runs/gate100/input。目录需包含 gate100/images 下的 000000.jpg 至 000099.jpg、gate100/meta.json、colmap、vggt、vggt_omega 三组 gate100.npy 与 gate100.ids.npy，以及两个网络的 gate100.meta.json、gate100.raw.npz，另需 gate100_colmap_points.ply 和 colmap_tracks.bin。图像、轨迹和稠密预测未随代码提交。使用仓库 predictions 中对应的原始及历史硬门控位姿。
 
 ~~~sh
 python experiments/gate100/run100.py
@@ -59,6 +73,9 @@ python experiments/gate100/score100.py
 python experiments/gate100/budget_check.py
 python experiments/gate100/paired.py
 python experiments/gate100/recheck_historical.py
+python experiments/gate100/verify_evidence.py
 ~~~
+
+`verify_evidence.py` 为只读核对脚本，不需要冻结图像或预测即可校验 `evidence/` 下的 6 份 CSV 与本说明文档中的数字是否一致。
 
 脚本读取冻结的预测，输出到 runs/gate100，已有结果按名称复用。更换输入或算法时使用干净的工作副本。evidence 保存本次统计快照，供独立核对。运行时间随硬件而变。26 帧通道试验另见 scripts/local_gate_test.py 和 scripts/summarize_local_gate.py，不合并这两批样本。

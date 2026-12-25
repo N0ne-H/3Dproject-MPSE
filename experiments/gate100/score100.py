@@ -1,3 +1,12 @@
+"""Score gate100 runs on held-out COLMAP tracks and 100-view clouds.
+
+Inputs: ``runs/gate100/runs/*.{json,npy}``, ``GATE100_INPUT/colmap_tracks.bin``,
+``GATE100_INPUT/gate100_colmap_points.ply``, and COLMAP reference poses.
+Outputs: ``runs/gate100/metrics.csv``, ``evaluation_observations.npy``,
+``errors/*.npy``, and ``*_native_only.json``.
+Note: module helpers ``cloud_stats`` and ``score`` rely on globals (``ref``,
+``tree``, ``obs``, ``gt``) initialized under ``if __name__ == '__main__'``.
+"""
 from run100 import *
 from track2 import eval_pose,run_l1
 import csv,struct
@@ -76,6 +85,7 @@ def samples(K,pts,D,C):
     return i[mask],y[mask],x[mask]
 
 def cloud_stats(X,T):
+    # Depends on module global `ref` set under `__main__`.
     d=cKDTree(X).query(ref)[0]
     rev=T.query(X)[0]
     return dict(nn50=np.median(d),nn90=np.percentile(d,90),reverse50=np.median(rev),

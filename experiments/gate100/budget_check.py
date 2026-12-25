@@ -1,9 +1,18 @@
+"""Retry unconverged soft/ungated gate100 runs at max_nfev=120.
+
+Inputs: ``runs/gate100/runs/*.{json,npy}`` and ``evaluation_observations.npy``
+(produced by ``run100.py`` and ``score100.py``), plus ``GATE100_INPUT``.
+Outputs: ``runs/gate100/budget120/*.{json,npy}`` and ``budget120.csv``.
+"""
 from run100 import *
 import run100 as orig
 import shutil
 orig.OUT=ROOT/'budget120'
 orig.CONFIG=dict(CONFIG,max_nfev=120)
 def recalc(row):
+    # Keep this wrapper: on Windows spawn, workers re-execute __mp_main__ at
+    # import time to pick up the OUT/CONFIG overrides above; passing orig.task
+    # directly would bypass those overrides.
     return orig.task(row)
 if __name__=='__main__':
     orig.OUT.mkdir(exist_ok=True)

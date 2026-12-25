@@ -1,3 +1,10 @@
+"""Three-way historical cloud control (A native / B orig depth / C BA depth).
+
+Inputs: ``GATE100_INPUT`` (reference poses, PLY cloud, frozen arrays) and
+historical hard-gated poses under ``predictions/*_gated_p3d/nantou/gate100.npy``.
+Outputs: ``runs/gate100/historical_abc.csv``.
+Uses the legacy 14/12-view sampler; not directly comparable to 100-view NN stats.
+"""
 from run100 import *
 from track2 import run_l1,eval_pose
 from scipy.spatial import cKDTree

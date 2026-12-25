@@ -1,3 +1,10 @@
+"""Aggregate gate100 metrics into medians and paired soft-minus-ungated deltas.
+
+Inputs: ``runs/gate100/metrics.csv``, ``manifest.json``, ``runs/*.{json,npy}``,
+``GATE100_INPUT``, and optional ``budget120.csv``.
+Outputs: ``runs/gate100/medians.csv``, ``paired60.csv``, and ``paired120.csv``.
+Also asserts manifest SHA-256 digests and matched initial pair/slot layouts.
+"""
 from run100 import *
 import pandas as pd
 d=pd.read_csv(ROOT/'metrics.csv')
