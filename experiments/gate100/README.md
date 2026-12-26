@@ -55,9 +55,23 @@
 
 60 次预算下，VGGT 原配对的三次 ATE 均改善，但重投影中位误差三次均变差。Omega 的六次 ATE 均未优于无门控。软门控把原硬筛的碎片图重新连通，然而无门控也保持连通。按相同深度、内参和 100 视角固定采样分别建云，COLMAP 到预测点云的中位距离软门控胜 6/12，反向胜 4/12。
 
+## 约束图拓扑
+
+候选帧对均为 120 个，节点为 100 帧。边指优化结束时仍有有效观测的帧对，三个种子的拓扑相同。
+
+|骨干与方案|边|连通分量|孤立帧|
+|---|---:|---:|---:|
+|VGGT 硬门控|17|84|80|
+|VGGT 多跨度硬门控|15|85|76|
+|Omega 硬门控|30|71|58|
+|Omega 多跨度硬门控|28|72|56|
+|软门控与无门控（两种骨干、两种配对）|120|1|0|
+
+孤立帧没有帧对约束，但仍受位姿先验约束。软门控的比较基线是同骨干、同配对、同种子的无门控。ΔATE（软门控减无门控）中位数在预算 60 与 120 下分别为 +0.000018 与 +0.000010。Omega 的 18 次 BA 的 ATE 均高于原始位姿。
+
 ## 复核旧报告
 
-另按旧采样器重建，VGGT 的原生点图、原位姿深度反投影和历史硬门控位姿深度反投影的单向距离为 0.254919、0.110698、0.110239。单独改变位姿仅改善约 0.41%。Omega 三项为 0.021199、0.021186、0.021273。旧采样使用 14 或 12 个视角，不与本轮 100 视角最近邻距离直接比较。
+另按旧采样器重建，VGGT 的原生点图、原位姿深度反投影和历史硬门控位姿深度反投影的单向距离为 0.254919、0.110698、0.110239。只改变位姿时，该距离降低 0.42%。Omega 三项为 0.021199、0.021186、0.021273，只改变位姿时升高 0.41%。旧采样使用 14 或 12 个视角，不与本轮 100 视角最近邻距离直接比较。
 
 ## 文件与复现
 
@@ -76,6 +90,18 @@ python experiments/gate100/recheck_historical.py
 python experiments/gate100/verify_evidence.py
 ~~~
 
-`verify_evidence.py` 为只读核对脚本，不需要冻结图像或预测即可校验 `evidence/` 下的 6 份 CSV 与本说明文档中的数字是否一致。
+`verify_evidence.py` 为只读核对脚本，仅用标准库，不需要冻结图像或预测即可校验 `evidence/` 下的 6 份 CSV 与本说明文档中的数字是否一致。加 `--self-test` 会在内存中注入故障并要求全部检出。加 `--runs-dir` 会由原始记录重算 36 次运行的约束图。
+
+## 南头城门复现与核对
+
+从仓库根目录运行。第一条仅需 Python 标准库，第二条需要 Pillow，第三条需要 NumPy 和 Pillow。输出图写到当前目录，避免覆盖报告原图。
+
+~~~sh
+python experiments/gate100/verify_evidence.py --self-test --runs-dir experiments/gate100/records
+python scripts/plot_gate100_graph.py --runs-dir experiments/gate100/records --output gate100_constraint_graph.png
+python scripts/plot_rev2_deck_figs.py --repo . --calibration l2_spearman_pose_error.png --trajectory gate100_traj_error.png
+~~~
+
+36 份原始记录覆盖两种骨干、六种 BA 设置和三个种子。第 16 页取原配对、种子 0 的六份记录，按 valid_end > 0 连边。第 9 页使用九场景校准数据，第 15 页使用冻结轨迹。字体差异可能改变图像字节。输入摘要见 experiments/gate100/SHA256SUMS，在该子目录下可用 sha256sum -c SHA256SUMS 核对。以上命令核验保存的结果，不重跑推理或 BA。完整实验的额外输入见 experiments/gate100/README.md。
 
 脚本读取冻结的预测，输出到 runs/gate100，已有结果按名称复用。更换输入或算法时使用干净的工作副本。evidence 保存本次统计快照，供独立核对。运行时间随硬件而变。26 帧通道试验另见 scripts/local_gate_test.py 和 scripts/summarize_local_gate.py，不合并这两批样本。

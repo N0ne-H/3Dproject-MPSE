@@ -5,6 +5,16 @@
 
 ---
 
+## 报告与证据核验
+
+中文报告源码位于 report/main.tex，答辩问答见 report/DEFENSE.md。仅核验南头结果时，在本目录执行以下命令，无需 GPU、原始照片或模型权重。
+
+~~~sh
+python experiments/gate100/verify_evidence.py --self-test --runs-dir experiments/gate100/records
+~~~
+
+该命令复核已保存的统计和运行记录。完整重跑所需的数据和预测文件见 experiments/gate100/README.md。公开基准的环境准备和复核方法见下文，南头三张图的重绘命令见文末。
+
 ## 1. 仓库结构
 
 ```text
@@ -94,7 +104,7 @@ python -m track2.check_data
 
 ---
 
-## 4. 一键复现命令（对应报告所有表与图 · Rubric B1 / R1）
+## 4. 公开基准的运行与制表命令（Rubric B1 / R1）
 
 ### 4.1 代码与合成真值自检
 
@@ -205,4 +215,16 @@ CUDA_VISIBLE_DEVICES=1 python scripts/run_nantou.py
 
 1. **对齐口径固定**：跨方法位姿比较统一使用 **`sim3`** 主口径；`se3` 仅作尺度诊断列（报告必分析 $\Delta_{\text{scale}} = \text{ATE}_{\text{se3}} / \text{ATE}_{\text{sim3}}$），绝不混入同一子表。
 2. **严格的 dev/test 隔离（Rubric R2）**：几何门控阈值仅在 `dev_scenes`（`7scenes/chess`, `tum_rgbd/rgbd_dataset_freiburg2_desk`）上标定；主表与正文结论只使用 9 个 `report_scenes`。
-3. **数字可追溯与 append-only（Rubric R1）**：所有报告数字必须源自 `results/*.jsonl`，严禁手工编辑 `.jsonl`；任何进入主表的新结果必须先通过 `python -m track2.selftest`。组员提交代码前需运行 `source scripts/me.sh <姓名>` 以记录各自 Git 贡献历史。
+3. **数字可追溯与 append-only（Rubric R1）**：公开基准以 results/*.jsonl 为准，南头补充实验以 experiments/gate100/evidence 和 records 为准，严禁手工编辑 `.jsonl`；任何进入主表的新结果必须先通过 `python -m track2.selftest`。组员提交代码前需运行 `source scripts/me.sh <姓名>` 以记录各自 Git 贡献历史。
+
+## 南头城门复现与核对
+
+从仓库根目录运行。第一条仅需 Python 标准库，第二条需要 Pillow，第三条需要 NumPy 和 Pillow。输出图写到当前目录，避免覆盖报告原图。
+
+~~~sh
+python experiments/gate100/verify_evidence.py --self-test --runs-dir experiments/gate100/records
+python scripts/plot_gate100_graph.py --runs-dir experiments/gate100/records --output gate100_constraint_graph.png
+python scripts/plot_rev2_deck_figs.py --repo . --calibration l2_spearman_pose_error.png --trajectory gate100_traj_error.png
+~~~
+
+36 份原始记录覆盖两种骨干、六种 BA 设置和三个种子。报告约束图取原配对、种子 0 的六份记录，按 valid_end > 0 连边。置信度图使用九场景校准数据，轨迹图使用冻结位姿。字体差异可能改变图像字节。输入摘要见 experiments/gate100/SHA256SUMS，在该子目录下可用 sha256sum -c SHA256SUMS 核对。以上命令核验保存的结果，不重跑推理或 BA。完整实验的额外输入见 experiments/gate100/README.md。

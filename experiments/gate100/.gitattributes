@@ -1,0 +1,3 @@
+# Preserve SHA256SUMS across platforms.
+evidence/*.csv text eol=lf
+records/*.json text eol=lf
