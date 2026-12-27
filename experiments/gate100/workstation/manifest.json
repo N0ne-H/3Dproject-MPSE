@@ -1,0 +1,57 @@
+{
+  "inputs": {
+    "gate100_colmap_points.ply": "a7f3259ddf2f8b92ca622d5d8bfcd623efdb43f34bc219805b62ef1969475ab0",
+    "vggt/gate100.npy": "a3eeb3e0a11915618b4e8906daf33461aa7fc43fd32188fcf5a2a6e23ecf3955",
+    "vggt/gate100.ids.npy": "790eff774b85e10976ffdaadaba0fd9e484f45b6874e4c61f5aff8fc1bd374a5",
+    "vggt/gate100.raw.npz": "3379adb05a1e69cc940bdc26b3677d025dbdd296562611a87b61880ed9ae893b",
+    "vggt/gate100.meta.json": "ba163d0450585a3f8084f2035db8c6fe50bfaab8ff73525d102965230d105eb4",
+    "vggt_omega/gate100.npy": "6c436a67c3d718ddde98b34039e2cab07c683df5c0bb1597e3880055d11fd209",
+    "vggt_omega/gate100.ids.npy": "790eff774b85e10976ffdaadaba0fd9e484f45b6874e4c61f5aff8fc1bd374a5",
+    "vggt_omega/gate100.raw.npz": "4d8ed299631bbe0e1ce0aa378035e7d414d4e7e49a519010318935f99762fac5",
+    "vggt_omega/gate100.meta.json": "edfe172c37f305e9500f787b0d7d8f238867e11546dd8758d37d84637c52452f",
+    "colmap/gate100.npy": "6fee5a884c306ab5400dc7a16e46eb8057d4ba101fba35b2a18e10f4cd15933f",
+    "colmap/gate100.ids.npy": "790eff774b85e10976ffdaadaba0fd9e484f45b6874e4c61f5aff8fc1bd374a5",
+    "colmap/gate100.meta.json": "7466d9efba888b51114501e8a7b03cc5397983cacaac9d3be3fd6194ce460b33"
+  },
+  "code": {
+    "track2/run_l3.py": "bd249898b72ec35276010cf9e5aa36dafd2da69ecb1a2c8f1da0c7e26e3ee813",
+    "track2/run_l1.py": "60929c193698778a6bb01f5a5a32b7f6c7531eda6b378f45bed603bd1f613385",
+    "track2/eval_pose.py": "33493a53f099c94fdbd0e677270ad2b5f2200cfdd5b9cb390bbb43626012f9a4"
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "config": {
+    "max_pairs": 120,
+    "stride_cap": 10,
+    "feature_stride": 8,
+    "pixels_per_pair": 400,
+    "prior_weight": 0.1,
+    "max_nfev": 60
+  },
+  "gate": {
+    "type": "geometric_rules",
+    "min_overlap": 0.47884615384615387,
+    "min_parallax": 0.042186826388129144,
+    "max_rotation_deg": 19.90627906959795,
+    "target_admit_rate": 0.5,
+    "dev_admit_rate": 0.5028409090909091,
+    "calibration_split": "dev_only",
+    "dev_scenes": [
+      "tum_rgbd/rgbd_dataset_freiburg2_desk",
+      "7scenes/chess"
+    ],
+    "formula": "(overlap >= min_overlap) & (parallax >= min_parallax) & (rel_rot_deg <= max_rotation_deg)",
+    "enabled": true
+  },
+  "variants": [
+    "multi_soft_p3d",
+    "multi_uncond_p3d_cauchy",
+    "soft_p3d",
+    "uncond_p3d_cauchy",
+    "gated_p3d",
+    "multi_gated_p3d"
+  ]
+}

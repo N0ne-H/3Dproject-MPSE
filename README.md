@@ -7,7 +7,11 @@
 
 ## 报告与证据核验
 
-中文报告源码位于 report/main.tex，答辩问答见 report/DEFENSE.md。仅核验南头结果时，在本目录执行以下命令，无需 GPU、原始照片或模型权重。
+[中文报告](deliverables/Report_ZH.pdf) · [答辩 PPT（含逐页讲稿）](deliverables/Presentation_CN.pptx) · [放映 PDF](deliverables/Presentation_CN.pdf) · [报告源码](report/main.tex)
+
+本次报告和答辩采用[工作站复跑结果](experiments/gate100/workstation/)。对南头同一序列的 12 组对照，软门控相对无门控在 60、120 次函数求值上限下均有 0 组同时降低 ATE 和留出重投影误差。两方向点距更低的分别有 8 组和 5 组。[复跑对照](experiments/gate100/workstation/复跑对照.md)和[数值诊断](experiments/gate100/workstation/数值诊断.md)记录了与本机结果的差异。
+
+原始本机实验保留在 experiments/gate100/evidence 和 records，联合改善为 1/12 和 2/12。以下命令只复核本机快照，无需 GPU、原始照片或模型权重。
 
 ~~~sh
 python experiments/gate100/verify_evidence.py --self-test --runs-dir experiments/gate100/records

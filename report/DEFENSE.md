@@ -1,3 +1,5 @@
+> 历史答辩稿，数据来自本机旧实验。当前答辩请以 [工作站版讲稿](../deliverables/Presentation_CN.pptx) 和 [工作站数据](../experiments/gate100/workstation/) 为准。
+
 # 南头古城项目中文答辩准备（rev2）
 
 - 页码均指 `AI206_Group3_Presentation_EN_rev2.pptx` 的放映页码，第 19、20 页为备用页。

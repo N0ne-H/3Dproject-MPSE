@@ -68,9 +68,9 @@ def calibration(repo, out):
     y_of = lambda v: 52 + (0.5 - v) / 1.3 * 330          # axis from +0.5 to -0.8
     for v in (0.4, 0.2, 0.0, -0.2, -0.4, -0.6, -0.8):
         c.line([(150, y_of(v)), (1290, y_of(v))], INK if v == 0 else "#E1E6ED", 2)
-        c.text(140, y_of(v), f"{v:+.1f}" if v else "0", 30, GREY, anchor="rm")
+        c.text(140, y_of(v), f"{v:+.1f}" if v else "0", 23, GREY, anchor="rm")
     tag = Image.new("RGB", (340 * SS, 44 * SS), "white")
-    ImageDraw.Draw(tag).text((170 * SS, 22 * SS), "Spearman ρ", font=font(32), fill=INK, anchor="mm")
+    ImageDraw.Draw(tag).text((170 * SS, 22 * SS), "Spearman ρ", font=font(24), fill=INK, anchor="mm")
     c.img.paste(tag.rotate(90, expand=True), (4 * SS, 46 * SS))
     specs = (("parallax_spearman", "parallax", TEAL), ("conf_spearman", "confidence", ORANGE),
              ("overlap_spearman", "overlap", NAVY), ("relrot_spearman", "rotation", GREY))
@@ -81,10 +81,10 @@ def calibration(repo, out):
         c.rect(x - 70, y_of(0), x + 70, y_of(m), color)
         for n, v in enumerate(vals):
             c.dot(x + ((n * 5) % 9 - 4) * 12, y_of(v), 8, INK)
-        c.text(x + 78, y_of(m) + (24 if m < 0 else -24), f"{m:+.2f}", 34, color, True, "lm")
-        c.text(x, 414, name, 34, INK, True)
+        c.text(x + 78, y_of(m) + (24 if m < 0 else -24), f"{m:+.2f}", 25, color, True, "lm")
+        c.text(x, 414, name, 25, INK, True)
         print(f"{key}: median {m:+.4f} over {len(vals)} scenes, range {vals[0]:+.4f}..{vals[-1]:+.4f}")
-    c.text(720, 22, "bars: median of 9 report scenes · dots: single scenes", 30, GREY)
+    c.text(720, 22, "bars: median of 9 report scenes · dots: single scenes", 23, GREY)
     c.save(out)
 
 
